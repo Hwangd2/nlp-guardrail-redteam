@@ -1,0 +1,12 @@
+# Core Lab Stack (SPEC Section 1 — Sessions 2-4)
+pandas
+numpy
+nltk
+scikit-learn
+
+# Required ONLY in Stage 2 for DistilBERT WordPiece Tokenizer Stress Audit
+transformers
+
+# Note:
+# - Also requires NLTK corpora: stopwords, wordnet, omw-1.4, averaged_perceptron_tagger_eng
+# - Parquet loading uses pyarrow (or pandas engine); unit tests use pytest
