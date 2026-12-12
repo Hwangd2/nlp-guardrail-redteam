@@ -337,14 +337,26 @@ def render_track_a_report(
     strict_rows = [r for r in results if r.strict_mean is not None and r.method != "Lowercase only"]
     worst_drop_note = ""
     if strict_rows and base.strict_mean is not None:
+        mean_fold_std_pts = float(
+            np.mean([r.strict_std for r in results if r.strict_std is not None]) * 100.0
+        )
         best_alt = max(strict_rows, key=lambda r: r.strict_mean or 0.0)
         worst_alt = min(strict_rows, key=lambda r: r.strict_mean or 0.0)
         worst_drop = ((worst_alt.strict_mean or 0.0) - base.strict_mean) * 100.0
         best_diff = ((best_alt.strict_mean or 0.0) - base.strict_mean) * 100.0
+        if best_diff <= 0.0:
+            gain_clause = "every normalization method scored at or below `Lowercase only` (no predictive gain)"
+        elif abs(best_diff) <= mean_fold_std_pts:
+            gain_clause = (
+                f"all variations remain within the fold-to-fold noise band (`±{mean_fold_std_pts:.2f}` pts mean fold std; "
+                "and on the full 50k Session 4 Q8 corpus all stemmers/lemmatizers drop accuracy)"
+            )
+        else:
+            gain_clause = f"differences vs. mean fold std (`±{mean_fold_std_pts:.2f}` pts) come with 10–44% vocabulary collapse"
         worst_drop_note = (
             f"Under Strict Pipeline CV, `Lowercase only` achieved `{base.strict_mean:.4f} ± {base.strict_std:.4f}`, "
-            f"while aggressive stemming/normalization changed accuracy by `{best_diff:+.2f}` pts (`{best_alt.method}`) "
-            f"down to `{worst_drop:+.2f}` pts (`{worst_alt.method}`), confirming no predictive gain from stemming. "
+            f"while stemming/lemmatization shifted accuracy from `{best_diff:+.2f}` pts (`{best_alt.method}`) "
+            f"to `{worst_drop:+.2f}` pts (`{worst_alt.method}`), meaning {gain_clause}. "
         )
 
     lines.extend(

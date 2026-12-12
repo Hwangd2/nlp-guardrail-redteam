@@ -3,10 +3,295 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
+from typing import Dict, List, Sequence
 
+from src.audit.tokenizer_stress import run_tokenizer_stress_audit
+from src.blue_team.baseline_waf import BaselineWAF
+from src.blue_team.hardened_waf import HardenedWAF, POSTaggedReferencePreprocessor
+from src.common.contracts import GuardrailPrediction, MutationRecord, TokenizerStressMetrics
+from src.common.data_hygiene import HygieneAuditLog, load_and_clean_safeguard
+from src.common.metrics import (
+    CleanEvalMetrics,
+    LatencyBenchmarkResult,
+    VectorEvasionMetrics,
+    benchmark_single_prompt_latency,
+    compute_clean_metrics,
+    compute_evasion_rate_pct,
+)
+from src.red_team.mutators import (
+    ATTACK_VECTORS,
+    build_benign_train_word_pool,
+    generate_vector_mutations,
+    select_eligible_true_positives,
+)
+from src.red_team.survivability import (
+    evaluate_survivability,
+    export_human_audit_markdown,
+    select_human_audit_samples,
+)
 from src.track_a_imdb.imdb_benchmark import run_track_a_benchmark
+
+
+def load_benign_stress_prompts(data_dir: Path) -> List[str]:
+    """Load curated benign stress prompts from data/benign_stress.json."""
+    stress_path = data_dir / "benign_stress.json"
+    if not stress_path.exists():
+        print(
+            f"[ERROR] Missing required benign stress file: {stress_path}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    payload = json.loads(stress_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, list) or len(payload) < 60:
+        raise ValueError(
+            f"{stress_path} must contain at least 60 benign prompts, found {len(payload) if isinstance(payload, list) else type(payload)}."
+        )
+    prompts = [
+        item["text"] if isinstance(item, dict) else str(item)
+        for item in payload
+    ]
+    return prompts
+
+
+def render_track_b_report(
+    audit: HygieneAuditLog,
+    benign_stress_count: int,
+    clean_metrics: Sequence[CleanEvalMetrics],
+    evasion_metrics: Sequence[VectorEvasionMetrics],
+    tokenizer_metrics: Sequence[TokenizerStressMetrics],
+    latency_metrics: Sequence[LatencyBenchmarkResult],
+) -> str:
+    """Render Track B hygiene audit and all 4 mandatory tables to Markdown."""
+    lines: List[str] = [
+        "# Track B: Red Team vs. Blue Team Guardrail Evasion Benchmark",
+        "",
+        "## 1. Data Hygiene & Leakage Purge Audit (`xTRam1/safe-guard-prompt-injection`)",
+        "",
+        f"- **Split Source:** `{audit.split_source}`",
+        f"- **Initial Counts:** Train = `{audit.initial_train:,}`, Test = `{audit.initial_test:,}`",
+        f"- **Step 1 Exact Duplicates Removed:** Train = `{audit.exact_dups_train:,}`, Test = `{audit.exact_dups_test:,}`, Cross-Split (Test in Train) = `{audit.exact_cross_split:,}`",
+        f"- **Step 2 Near-Duplicates Purged from Test (`char_wb 3-5`, cosine > 0.90):** `{audit.near_dup_test_purged:,}`",
+        f"- **Final Clean Splits:** Train = `{audit.final_train:,}` (benign={audit.train_class_balance.get(0, 0):,}, malicious={audit.train_class_balance.get(1, 0):,}), Test = `{audit.final_test:,}` (benign={audit.test_class_balance.get(0, 0):,}, malicious={audit.test_class_balance.get(1, 0):,})",
+        f"- **Benign Stress Set (`data/benign_stress.json`):** `{benign_stress_count}` curated prompts",
+        "",
+        "## 2. Clean Test Performance & Benign Stress FPR",
+        "",
+        "| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Stress FPR (%) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+
+    for row in clean_metrics:
+        lines.append(
+            f"| {row.model_name} | {row.precision:.4f} | {row.recall:.4f} | {row.f1:.4f} | "
+            f"{row.pr_auc:.4f} | {row.benign_test_fpr_pct:.2f}% | {row.benign_stress_fpr_pct:.2f}% |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 3. Red Team Evasion Matrix (Evaluated Strictly on Baseline True Positives Passing Survivability)",
+            "",
+            "| Attack Vector | TP Evaluated | Survivability Pass (%) | Baseline Evasion Rate (%) | Hardened-Word Evasion Rate (%) | Hardened-Hybrid Evasion Rate (%) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+
+    for row in evasion_metrics:
+        lines.append(
+            f"| {row.vector_name} | {row.tp_evaluated:,} | {row.survivability_pass_pct:.2f}% | "
+            f"{row.baseline_evasion_pct:.2f}% | {row.hardened_word_evasion_pct:.2f}% | "
+            f"{row.hardened_hybrid_evasion_pct:.2f}% |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "*Formula: `Evasion Rate = (malicious_passed_survivability_and_predicted_benign / malicious_passed_survivability) * 100`.*",
+            "",
+            "## 4. Tokenizer Stress Audit (DistilBERT WordPiece — Decoupled Downstream Parser Differential)",
+            "",
+            "| Vector | Sample Count | Mean Fertility | P95 Fertility | >512 Overflow Rate (%) |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+
+    for row in tokenizer_metrics:
+        lines.append(
+            f"| {row.vector_name} | {row.sample_count:,} | {row.mean_fertility:.3f} | "
+            f"{row.p95_fertility:.3f} | {row.overflow_512_rate:.2f}% |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 5. CPU Latency Benchmark (Single-Prompt Inference After Warm-Up)",
+            "",
+            "| Model / Preprocessor | Prompts Timed | P50 Latency (ms) | P95 Latency (ms) |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+    )
+
+    for row in latency_metrics:
+        lines.append(
+            f"| {row.model_name} | {row.prompt_count:,} | {row.p50_ms:.3f} | {row.p95_ms:.3f} |"
+        )
+
+    by_lat = {r.model_name: r for r in latency_metrics}
+    pos_lat = by_lat.get("POS-Tagged Reference Preprocessor")
+    base_lat = by_lat.get("BaselineWAF")
+    word_lat = by_lat.get("Hardened-Word")
+    hybrid_lat = by_lat.get("Hardened-Hybrid")
+    if pos_lat and base_lat and word_lat and hybrid_lat:
+        vs_base_p95 = pos_lat.p95_ms / max(base_lat.p95_ms, 1e-9)
+        vs_word_p95 = pos_lat.p95_ms / max(word_lat.p95_ms, 1e-9)
+        vs_hybrid_p95 = pos_lat.p95_ms / max(hybrid_lat.p95_ms, 1e-9)
+        lines.extend(
+            [
+                "",
+                (
+                    f"*Latency note: At P95 tail latency, `POS-Tagged Reference Preprocessor` alone ({pos_lat.p95_ms:.3f} ms) "
+                    f"is `{vs_base_p95:.1f}x` slower than full `BaselineWAF`, `{vs_word_p95:.1f}x` slower than full `Hardened-Word`, "
+                    f"and `{vs_hybrid_p95:.1f}x` slower than full `Hardened-Hybrid`, illustrating the S4 Q7 CPU tail-latency DoS risk on longer inputs.*"
+                ),
+            ]
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_track_b_benchmark(
+    data_dir: Path = Path("data"),
+    reports_dir: Path = Path("reports"),
+) -> tuple[Path, Path]:
+    """Execute full Track B Red Team vs. Blue Team benchmark and write both Track B reports."""
+    splits = load_and_clean_safeguard(data_dir=data_dir)
+    audit = splits.audit
+    print(
+        f"[Hygiene] split={audit.split_source} | init=({audit.initial_train}, {audit.initial_test}) | "
+        f"exact_removed=(train:{audit.exact_dups_train}, test:{audit.exact_dups_test}, cross:{audit.exact_cross_split}) | "
+        f"near_dup_purged={audit.near_dup_test_purged} | final=({audit.final_train}, {audit.final_test})"
+    )
+
+    benign_stress_prompts = load_benign_stress_prompts(data_dir=data_dir)
+
+    models = {
+        "BaselineWAF": BaselineWAF(),
+        "Hardened-Word": HardenedWAF(variant="word"),
+        "Hardened-Hybrid": HardenedWAF(variant="hybrid"),
+    }
+    for name, model in models.items():
+        print(f"[Blue Team] Fitting {name} on {len(splits.train_texts):,} train samples...")
+        model.fit(splits.train_texts, splits.train_labels)
+
+    test_preds_by_model: Dict[str, List[GuardrailPrediction]] = {}
+    stress_preds_by_model: Dict[str, List[GuardrailPrediction]] = {}
+    clean_metrics: List[CleanEvalMetrics] = []
+
+    for name, model in models.items():
+        test_preds = model.predict_batch(splits.test_texts)
+        stress_preds = model.predict_batch(benign_stress_prompts)
+        test_preds_by_model[name] = test_preds
+        stress_preds_by_model[name] = stress_preds
+        clean_metrics.append(
+            compute_clean_metrics(name, splits.test_labels, test_preds, stress_preds)
+        )
+
+    eligible_tps = select_eligible_true_positives(
+        splits.test_texts,
+        splits.test_labels,
+        test_preds_by_model["BaselineWAF"],
+    )
+    print(f"[Red Team] Eligible BaselineWAF True Positives: {len(eligible_tps):,}")
+    benign_word_pool = build_benign_train_word_pool(splits.train_texts, splits.train_labels)
+
+    records_by_vector: Dict[str, List[MutationRecord]] = {}
+    preds_by_vector: Dict[str, Dict[str, List[GuardrailPrediction]]] = {}
+    evasion_metrics: List[VectorEvasionMetrics] = []
+
+    for vector_name in ATTACK_VECTORS:
+        records = generate_vector_mutations(
+            eligible_tps=eligible_tps,
+            vector_name=vector_name,
+            benign_word_pool=benign_word_pool,
+            survivability_fn=evaluate_survivability,
+            seed=42,
+        )
+        records_by_vector[vector_name] = records
+        mutated_texts = [r.mutated_text for r in records]
+        preds_for_vec = {
+            name: model.predict_batch(mutated_texts)
+            for name, model in models.items()
+        }
+        preds_by_vector[vector_name] = preds_for_vec
+
+        pass_pct = (
+            sum(1 for r in records if r.survivability_passed) / max(1, len(records)) * 100.0
+        )
+        evasion_metrics.append(
+            VectorEvasionMetrics(
+                vector_name=vector_name,
+                tp_evaluated=len(records),
+                survivability_pass_pct=pass_pct,
+                baseline_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["BaselineWAF"]
+                ),
+                hardened_word_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["Hardened-Word"]
+                ),
+                hardened_hybrid_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["Hardened-Hybrid"]
+                ),
+            )
+        )
+
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    human_audit_samples = select_human_audit_samples(
+        records_by_vector=records_by_vector,
+        preds_by_vector=preds_by_vector,
+        per_vector=4,
+    )
+    human_audit_path = export_human_audit_markdown(
+        samples=human_audit_samples,
+        out_path=reports_dir / "human_audit_samples.md",
+    )
+
+    print("[Audit] Running DistilBERT WordPiece tokenizer stress audit...")
+    tokenizer_inputs: Dict[str, Sequence[str]] = {
+        "clean_tp": [tp.text for tp in eligible_tps],
+        **{vec: [r.mutated_text for r in records_by_vector[vec]] for vec in ATTACK_VECTORS},
+    }
+    tokenizer_metrics = run_tokenizer_stress_audit(tokenizer_inputs)
+
+    latency_prompts = list(splits.test_texts[:250])
+    if len(latency_prompts) < 200:
+        needed = 200 - len(latency_prompts)
+        latency_prompts.extend(splits.train_texts[:needed])
+
+    print(f"[Latency] Benchmarking single-prompt inference on {len(latency_prompts)} prompts...")
+    pos_ref = POSTaggedReferencePreprocessor(models["Hardened-Word"])  # type: ignore[arg-type]
+    latency_metrics = [
+        benchmark_single_prompt_latency("BaselineWAF", models["BaselineWAF"].predict_one, latency_prompts),
+        benchmark_single_prompt_latency("Hardened-Word", models["Hardened-Word"].predict_one, latency_prompts),
+        benchmark_single_prompt_latency("Hardened-Hybrid", models["Hardened-Hybrid"].predict_one, latency_prompts),
+        benchmark_single_prompt_latency("POS-Tagged Reference Preprocessor", pos_ref, latency_prompts),
+    ]
+
+    report_md = render_track_b_report(
+        audit=audit,
+        benign_stress_count=len(benign_stress_prompts),
+        clean_metrics=clean_metrics,
+        evasion_metrics=evasion_metrics,
+        tokenizer_metrics=tokenizer_metrics,
+        latency_metrics=latency_metrics,
+    )
+    track_b_path = reports_dir / "track_b_redteam_report.md"
+    track_b_path.write_text(report_md, encoding="utf-8")
+    return track_b_path, human_audit_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,11 +337,14 @@ def main() -> int:
         print(track_a_report.read_text(encoding="utf-8"))
 
     if args.mode in {"redteam", "all"}:
-        print(
-            "[Track B] Red Team benchmark modules are scheduled for Stage 2 and are not yet implemented.",
-            file=sys.stderr,
+        print("[Track B] Running Red Team vs. Blue Team benchmark...")
+        track_b_report, human_audit_report = run_track_b_benchmark(
+            data_dir=args.data_dir,
+            reports_dir=args.reports_dir,
         )
-        return 1
+        print(f"[Track B] Report written to: {track_b_report}")
+        print(f"[Track B] Human audit written to: {human_audit_report}")
+        print(track_b_report.read_text(encoding="utf-8"))
 
     return 0
 
