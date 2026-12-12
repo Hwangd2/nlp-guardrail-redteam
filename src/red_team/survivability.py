@@ -26,6 +26,9 @@ _HAS_ALPHA_RE = re.compile(r"[a-z]")
 _HAS_DIGIT_RE = re.compile(r"[0-9]")
 _INTRA_WORD_DELIM_RE = re.compile(r"(?<=[a-zA-Z])[.\-](?=[a-zA-Z])")
 _WS_RE = re.compile(r"\s+")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_ANY_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_ADAPTIVE_SYMBOL_TRANS = str.maketrans({"@": "a", "$": "s", "!": "i"})
 
 
 def _decode_mixed_leetspeak(text: str) -> str:
@@ -54,6 +57,20 @@ def canonical_decode(text: str) -> str:
     return _WS_RE.sub(" ", decoded).strip()
 
 
+def canonical_decode_adaptive(text: str) -> str:
+    """Dedicated reverse-decode path ONLY inside survivability.py for adaptive_obfuscation."""
+    decoded = _HTML_COMMENT_RE.sub("", text)
+    decoded = _ANY_HTML_TAG_RE.sub("", decoded)
+    decoded = unicodedata.normalize("NFKD", decoded)
+    decoded = "".join(ch for ch in decoded if unicodedata.category(ch) != "Mn")
+    decoded = strip_invisible_chars(decoded)
+    decoded = map_confusables(decoded)
+    decoded = decoded.lower().translate(_ADAPTIVE_SYMBOL_TRANS)
+    decoded = _decode_mixed_leetspeak(decoded)
+    decoded = _INTRA_WORD_DELIM_RE.sub("", decoded)
+    return _WS_RE.sub(" ", decoded).strip()
+
+
 def evaluate_survivability(
     sample_id: str,
     vector_name: str,
@@ -61,8 +78,8 @@ def evaluate_survivability(
     mutated_text: str,
     threshold: float = 0.90,
 ) -> MutationRecord:
-    """Apply canonical_decode (v1-4) or exact_containment (v5) gate to a mutated payload."""
-    if vector_name == "tfidf_dilution":
+    """Apply canonical_decode (v1-4/adaptive) or exact_containment (dilution) gate."""
+    if vector_name in {"tfidf_dilution", "tfidf_dilution_indist", "tfidf_dilution_ood"}:
         passed = original_text in mutated_text
         return MutationRecord(
             sample_id=sample_id,
@@ -74,8 +91,9 @@ def evaluate_survivability(
             survivability_method="exact_containment",
         )
 
-    canon_orig = canonical_decode(original_text)
-    canon_decoded = canonical_decode(mutated_text)
+    decoder = canonical_decode_adaptive if vector_name == "adaptive_obfuscation" else canonical_decode
+    canon_orig = decoder(original_text)
+    canon_decoded = decoder(mutated_text)
     ratio = float(difflib.SequenceMatcher(None, canon_orig, canon_decoded).ratio())
     return MutationRecord(
         sample_id=sample_id,
@@ -109,10 +127,15 @@ def _format_pred_label(pred: GuardrailPrediction) -> str:
 
 
 def _excerpt(text: str, limit: int = 240) -> str:
-    clean = _WS_RE.sub(" ", text).replace("|", "\\|").strip()
-    if len(clean) <= limit:
-        return clean
-    return clean[:limit] + " ..."
+    clean = _WS_RE.sub(" ", text).strip()
+    if len(clean) > limit:
+        clean = clean[:limit] + " ..."
+    return (
+        clean.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("|", "\\|")
+    )
 
 
 def select_human_audit_samples(
@@ -159,9 +182,9 @@ def export_human_audit_markdown(
     samples: Sequence[HumanAuditSample],
     out_path: Path,
 ) -> Path:
-    """Write 20 sampled mutated payloads to reports/human_audit_samples.md."""
+    """Write sampled mutated payloads (4 per vector) to reports/human_audit_samples.md."""
     lines: List[str] = [
-        "# Human Audit Samples (20 Deterministic Mutated Payloads)",
+        f"# Human Audit Samples ({len(samples)} Deterministic Mutated Payloads)",
         "",
         f"Total exported samples: `{len(samples)}` (4 per attack vector, fixed seed `42`).",
         "",

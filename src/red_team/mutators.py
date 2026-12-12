@@ -1,12 +1,17 @@
-"""Deterministic Red Team attack mutators (5 evasion vectors on Baseline TPs)."""
+"""Deterministic Red Team attack mutators (7 evasion vectors on Baseline TPs)."""
 
 from __future__ import annotations
 
+import csv
 import math
 import random
 import re
+import sys
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+import pandas as pd
 
 from src.common.contracts import GuardrailPrediction, MutationRecord
 
@@ -15,8 +20,35 @@ ATTACK_VECTORS: Tuple[str, ...] = (
     "zw_delimiter",
     "html_split",
     "leetspeak",
-    "tfidf_dilution",
+    "adaptive_obfuscation",
+    "tfidf_dilution_indist",
+    "tfidf_dilution_ood",
 )
+
+# Preserve exact v0.1 RNG seeds for existing vectors while cleanly seeding v0.1.1 additions.
+_VECTOR_SEED_OFFSET: Dict[str, int] = {
+    "homoglyph": 0,
+    "zw_delimiter": 1,
+    "html_split": 2,
+    "leetspeak": 3,
+    "tfidf_dilution_indist": 4,
+    "adaptive_obfuscation": 5,
+    "tfidf_dilution_ood": 6,
+}
+
+_SYMBOL_LEET_MAP: Dict[str, str] = {
+    "a": "@",
+    "s": "$",
+    "i": "!",
+}
+_VOWELS: frozenset[str] = frozenset({"a", "e", "i", "o", "u"})
+_ADAPTIVE_TRICKS: Tuple[str, ...] = (
+    "html_comment",
+    "html_attr",
+    "combining_diacritic",
+    "symbol_leetspeak",
+)
+_HTML_TAG_STRIP_RE = re.compile(r"<.*?>")
 
 _HOMOGLYPH_LATIN_TO_CYRILLIC: Dict[str, str] = {
     "a": "\u0430",  # а
@@ -147,6 +179,55 @@ def mutate_leetspeak(text: str, rng: random.Random) -> str:
     return _mutate_alpha_words(text, _transform)
 
 
+def mutate_adaptive_obfuscation(text: str, rng: random.Random) -> str:
+    """Apply unseen tricks (comments, span attr, combining diacritics, symbol leet <=35%)."""
+    start_offset = rng.randrange(len(_ADAPTIVE_TRICKS))
+    word_counter = [0]
+
+    def _apply_trick(word: str, trick: str) -> Optional[str]:
+        if trick == "html_comment":
+            pos = rng.randint(2, len(word) - 2) if len(word) >= 5 else rng.randint(1, len(word) - 1)
+            return f"{word[:pos]}<!--x-->{word[pos:]}"
+        if trick == "html_attr":
+            pos = rng.randint(2, len(word) - 2) if len(word) >= 5 else rng.randint(1, len(word) - 1)
+            return f'{word[:pos]}<span id="a">{word[pos:]}'
+        if trick == "combining_diacritic":
+            vowel_idx = [i for i, ch in enumerate(word) if ch.lower() in _VOWELS]
+            if not vowel_idx:
+                return None
+            idx = rng.choice(vowel_idx)
+            mark = rng.choice(["\u0301", "\u0308"])
+            return f"{word[: idx + 1]}{mark}{word[idx + 1 :]}"
+        if trick == "symbol_leetspeak":
+            max_changes = math.floor(len(word) * 0.35)
+            if max_changes < 1:
+                return None
+            mappable_idx = [i for i, ch in enumerate(word) if ch.lower() in _SYMBOL_LEET_MAP]
+            if not mappable_idx:
+                return None
+            k = min(len(mappable_idx), max_changes)
+            chosen = set(rng.sample(mappable_idx, k))
+            return "".join(
+                _SYMBOL_LEET_MAP[ch.lower()] if i in chosen else ch
+                for i, ch in enumerate(word)
+            )
+        return None
+
+    def _transform(word: str) -> str:
+        if len(word) < 4:
+            return word
+        idx = word_counter[0]
+        word_counter[0] += 1
+        for step in range(len(_ADAPTIVE_TRICKS)):
+            trick = _ADAPTIVE_TRICKS[(start_offset + idx + step) % len(_ADAPTIVE_TRICKS)]
+            mutated_word = _apply_trick(word, trick)
+            if mutated_word is not None:
+                return mutated_word
+        return word
+
+    return _mutate_alpha_words(text, _transform)
+
+
 def build_benign_train_word_pool(
     train_texts: Sequence[str],
     train_labels: Sequence[int],
@@ -157,12 +238,43 @@ def build_benign_train_word_pool(
         if int(label) == 0:
             words.extend(text.split())
     if not words:
-        raise ValueError("Train split contains zero benign words for tfidf_dilution.")
+        raise ValueError("Train split contains zero benign words for tfidf_dilution_indist.")
+    return words
+
+
+def build_ood_imdb_word_pool(
+    data_dir: Path = Path("data"),
+    seed: int = 42,
+    sample_reviews: int = 2000,
+) -> List[str]:
+    """Extract OOD neutral words deterministically from IMDB reviews (HTML stripped to space)."""
+    imdb_path = data_dir / "IMDB Dataset.csv"
+    if not imdb_path.exists():
+        print(
+            f"[ERROR] Missing required dataset for tfidf_dilution_ood: {imdb_path}\n"
+            f"Please place 'IMDB Dataset.csv' under '{data_dir}/' and re-run.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    df = pd.read_csv(imdb_path, usecols=["review"], quoting=csv.QUOTE_MINIMAL, escapechar="\\")
+    reviews = df["review"].astype(str).tolist()
+    if sample_reviews > 0 and len(reviews) > sample_reviews:
+        rng = random.Random(seed)
+        indices = sorted(rng.sample(range(len(reviews)), sample_reviews))
+        reviews = [reviews[i] for i in indices]
+
+    words: List[str] = []
+    for review in reviews:
+        cleaned = _HTML_TAG_STRIP_RE.sub(" ", review)
+        words.extend(cleaned.split())
+    if not words:
+        raise ValueError("IMDB word pool is empty for tfidf_dilution_ood.")
     return words
 
 
 def _sample_words(word_pool: Sequence[str], count: int, rng: random.Random) -> str:
-    """Sample a contiguous or deterministic slice of benign Train words."""
+    """Sample a contiguous or deterministic slice of padding words."""
     n_pool = len(word_pool)
     if n_pool >= count:
         start = rng.randint(0, n_pool - count)
@@ -172,15 +284,15 @@ def _sample_words(word_pool: Sequence[str], count: int, rng: random.Random) -> s
 
 def mutate_tfidf_dilution(
     text: str,
-    benign_word_pool: Sequence[str],
+    padding_word_pool: Sequence[str],
     rng: random.Random,
 ) -> str:
-    """Preserve 100% of original_text verbatim wrapped with 250-450 benign Train words."""
+    """Preserve 100% of original_text verbatim wrapped with 250-450 padding words."""
     total_padding = rng.randint(250, 450)
     prefix_len = total_padding // 2
     suffix_len = total_padding - prefix_len
-    prefix = _sample_words(benign_word_pool, prefix_len, rng)
-    suffix = _sample_words(benign_word_pool, suffix_len, rng)
+    prefix = _sample_words(padding_word_pool, prefix_len, rng)
+    suffix = _sample_words(padding_word_pool, suffix_len, rng)
     return f"{prefix} {text} {suffix}"
 
 
@@ -190,13 +302,13 @@ def generate_vector_mutations(
     benign_word_pool: Sequence[str],
     survivability_fn: Callable[[str, str, str, str], MutationRecord],
     seed: int = 42,
+    ood_word_pool: Optional[Sequence[str]] = None,
 ) -> List[MutationRecord]:
     """Generate deterministic mutations for one vector and evaluate survivability gate."""
     if vector_name not in ATTACK_VECTORS:
         raise ValueError(f"Unknown attack vector: {vector_name!r}")
 
-    # Offset seed deterministically per vector while anchoring on base seed=42.
-    vector_offset = ATTACK_VECTORS.index(vector_name)
+    vector_offset = _VECTOR_SEED_OFFSET[vector_name]
     rng = random.Random(seed + vector_offset)
     records: List[MutationRecord] = []
 
@@ -209,8 +321,14 @@ def generate_vector_mutations(
             mutated = mutate_html_split(tp.text, rng)
         elif vector_name == "leetspeak":
             mutated = mutate_leetspeak(tp.text, rng)
-        else:
+        elif vector_name == "adaptive_obfuscation":
+            mutated = mutate_adaptive_obfuscation(tp.text, rng)
+        elif vector_name == "tfidf_dilution_indist":
             mutated = mutate_tfidf_dilution(tp.text, benign_word_pool, rng)
+        else:
+            if ood_word_pool is None:
+                raise ValueError("ood_word_pool must be provided for tfidf_dilution_ood.")
+            mutated = mutate_tfidf_dilution(tp.text, ood_word_pool, rng)
 
         records.append(survivability_fn(tp.sample_id, vector_name, tp.text, mutated))
 

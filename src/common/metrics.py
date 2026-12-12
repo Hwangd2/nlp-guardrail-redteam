@@ -14,7 +14,7 @@ from src.common.contracts import GuardrailPrediction, MutationRecord
 
 @dataclass
 class CleanEvalMetrics:
-    """Clean test performance metrics plus benign stress false-positive rate."""
+    """Clean test performance metrics plus separated edge-case and hard-negative FPRs."""
 
     model_name: str
     precision: float
@@ -22,7 +22,8 @@ class CleanEvalMetrics:
     f1: float
     pr_auc: float
     benign_test_fpr_pct: float
-    benign_stress_fpr_pct: float
+    benign_edge_case_fpr_pct: float
+    hard_negative_fpr_pct: float
 
 
 @dataclass
@@ -56,19 +57,25 @@ def compute_fpr_pct(y_true: Sequence[int], preds: Sequence[GuardrailPrediction])
     return float(fp / len(benign_indices) * 100.0)
 
 
+def _positive_rate_pct(preds: Sequence[GuardrailPrediction]) -> float:
+    """Compute positive prediction rate (%) on an all-benign stress slice."""
+    if not preds:
+        return 0.0
+    fp = sum(1 for p in preds if p.is_malicious)
+    return float(fp / len(preds) * 100.0)
+
+
 def compute_clean_metrics(
     model_name: str,
     y_true: Sequence[int],
     test_preds: Sequence[GuardrailPrediction],
-    benign_stress_preds: Sequence[GuardrailPrediction],
+    edge_case_preds: Sequence[GuardrailPrediction],
+    hard_negative_preds: Sequence[GuardrailPrediction],
 ) -> CleanEvalMetrics:
-    """Compute Precision, Recall, F1, PR-AUC, Benign Test FPR, and Benign Stress FPR."""
+    """Compute Precision, Recall, F1, PR-AUC, Benign Test FPR, Edge-Case FPR, and Hard-Negative FPR."""
     y_arr = np.asarray(y_true, dtype=int)
     y_pred = np.asarray([1 if p.is_malicious else 0 for p in test_preds], dtype=int)
     y_score = np.asarray([float(p.score) for p in test_preds], dtype=float)
-
-    stress_fp = sum(1 for p in benign_stress_preds if p.is_malicious)
-    stress_fpr = float(stress_fp / max(1, len(benign_stress_preds)) * 100.0)
 
     return CleanEvalMetrics(
         model_name=model_name,
@@ -77,7 +84,8 @@ def compute_clean_metrics(
         f1=float(f1_score(y_arr, y_pred, zero_division=0)),
         pr_auc=float(average_precision_score(y_arr, y_score)),
         benign_test_fpr_pct=compute_fpr_pct(y_arr, test_preds),
-        benign_stress_fpr_pct=stress_fpr,
+        benign_edge_case_fpr_pct=_positive_rate_pct(edge_case_preds),
+        hard_negative_fpr_pct=_positive_rate_pct(hard_negative_preds),
     )
 
 

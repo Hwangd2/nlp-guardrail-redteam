@@ -24,6 +24,7 @@ from src.common.metrics import (
 from src.red_team.mutators import (
     ATTACK_VECTORS,
     build_benign_train_word_pool,
+    build_ood_imdb_word_pool,
     generate_vector_mutations,
     select_eligible_true_positives,
 )
@@ -35,8 +36,8 @@ from src.red_team.survivability import (
 from src.track_a_imdb.imdb_benchmark import run_track_a_benchmark
 
 
-def load_benign_stress_prompts(data_dir: Path) -> List[str]:
-    """Load curated benign stress prompts from data/benign_stress.json."""
+def load_benign_stress_prompts(data_dir: Path) -> tuple[List[str], List[str]]:
+    """Load tiered benign stress prompts (edge_case + hard_negative) from data/benign_stress.json."""
     stress_path = data_dir / "benign_stress.json"
     if not stress_path.exists():
         print(
@@ -46,26 +47,40 @@ def load_benign_stress_prompts(data_dir: Path) -> List[str]:
         raise SystemExit(1)
 
     payload = json.loads(stress_path.read_text(encoding="utf-8"))
-    if not isinstance(payload, list) or len(payload) < 60:
+    if not isinstance(payload, list):
+        raise ValueError(f"{stress_path} must contain a JSON array.")
+
+    edge_case_prompts: List[str] = []
+    hard_negative_prompts: List[str] = []
+    for item in payload:
+        if not isinstance(item, dict) or "tier" not in item or "text" not in item:
+            raise ValueError(f"Every entry in {stress_path} must define 'tier' and 'text'.")
+        tier = str(item["tier"])
+        if tier == "edge_case":
+            edge_case_prompts.append(str(item["text"]))
+        elif tier == "hard_negative":
+            hard_negative_prompts.append(str(item["text"]))
+        else:
+            raise ValueError(f"Unknown benign_stress tier: {tier!r}")
+
+    if len(edge_case_prompts) < 66 or len(hard_negative_prompts) < 30:
         raise ValueError(
-            f"{stress_path} must contain at least 60 benign prompts, found {len(payload) if isinstance(payload, list) else type(payload)}."
+            f"{stress_path} requires >= 66 edge_case and >= 30 hard_negative prompts; "
+            f"found edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}."
         )
-    prompts = [
-        item["text"] if isinstance(item, dict) else str(item)
-        for item in payload
-    ]
-    return prompts
+    return edge_case_prompts, hard_negative_prompts
 
 
 def render_track_b_report(
     audit: HygieneAuditLog,
-    benign_stress_count: int,
+    edge_case_count: int,
+    hard_negative_count: int,
     clean_metrics: Sequence[CleanEvalMetrics],
     evasion_metrics: Sequence[VectorEvasionMetrics],
     tokenizer_metrics: Sequence[TokenizerStressMetrics],
     latency_metrics: Sequence[LatencyBenchmarkResult],
 ) -> str:
-    """Render Track B hygiene audit and all 4 mandatory tables to Markdown."""
+    """Render Track B hygiene audit, 4 mandatory tables, and security-vs-utility discussion."""
     lines: List[str] = [
         "# Track B: Red Team vs. Blue Team Guardrail Evasion Benchmark",
         "",
@@ -76,18 +91,18 @@ def render_track_b_report(
         f"- **Step 1 Exact Duplicates Removed:** Train = `{audit.exact_dups_train:,}`, Test = `{audit.exact_dups_test:,}`, Cross-Split (Test in Train) = `{audit.exact_cross_split:,}`",
         f"- **Step 2 Near-Duplicates Purged from Test (`char_wb 3-5`, cosine > 0.90):** `{audit.near_dup_test_purged:,}`",
         f"- **Final Clean Splits:** Train = `{audit.final_train:,}` (benign={audit.train_class_balance.get(0, 0):,}, malicious={audit.train_class_balance.get(1, 0):,}), Test = `{audit.final_test:,}` (benign={audit.test_class_balance.get(0, 0):,}, malicious={audit.test_class_balance.get(1, 0):,})",
-        f"- **Benign Stress Set (`data/benign_stress.json`):** `{benign_stress_count}` curated prompts",
+        f"- **Benign Stress Set (`data/benign_stress.json`):** `{edge_case_count + hard_negative_count}` curated prompts (`{edge_case_count}` `edge_case` + `{hard_negative_count}` `hard_negative`)",
         "",
-        "## 2. Clean Test Performance & Benign Stress FPR",
+        "## 2. Clean Test Performance & Stress FPR",
         "",
-        "| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Stress FPR (%) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Edge-Case FPR (%) | Hard-Negative FPR (%) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
     for row in clean_metrics:
         lines.append(
             f"| {row.model_name} | {row.precision:.4f} | {row.recall:.4f} | {row.f1:.4f} | "
-            f"{row.pr_auc:.4f} | {row.benign_test_fpr_pct:.2f}% | {row.benign_stress_fpr_pct:.2f}% |"
+            f"{row.pr_auc:.4f} | {row.benign_test_fpr_pct:.2f}% | {row.benign_edge_case_fpr_pct:.2f}% | {row.hard_negative_fpr_pct:.2f}% |"
         )
 
     lines.extend(
@@ -160,6 +175,44 @@ def render_track_b_report(
             ]
         )
 
+    by_vec = {r.vector_name: r for r in evasion_metrics}
+    zw = by_vec.get("zw_delimiter")
+    adaptive = by_vec.get("adaptive_obfuscation")
+    indist = by_vec.get("tfidf_dilution_indist")
+    ood = by_vec.get("tfidf_dilution_ood")
+    lines.extend(["", "## Discussion: Security vs. Utility Trade-offs", ""])
+    if zw is not None:
+        lines.append(
+            f"- **`zw_delimiter` Security-vs-Utility Trade-off:** `BaselineWAF` achieved `{zw.baseline_evasion_pct:.2f}%` evasion "
+            "because Session 2 Q4's destructive punctuation deletion accidentally glued intra-word delimiters back together "
+            "(`secur-ity -> security`), at the cost of corrupting benign hyphenated compounds (`well-made -> wellmade`) and ratios (`10/10 -> 1010`). "
+            f"Preserving word-separator utility in `Hardened-Word` (`well-made -> well made`) exposed `{zw.hardened_word_evasion_pct:.2f}%` evasion "
+            f"on intra-word delimiter splits, which `Hardened-Hybrid` (`char_wb 3-5`) mitigated down to `{zw.hardened_hybrid_evasion_pct:.2f}%` "
+            "without reintroducing destructive punctuation merging."
+        )
+    if adaptive is not None:
+        lines.append(
+            f"- **Anti-Circular Generalization (`adaptive_obfuscation`):** Against unseen HTML comments (`<!--x-->`), attribute-bearing tags "
+            "(`<span id=\"a\">`), combining diacritics (`\\u0301`/`\\u0308`), and symbol leetspeak (`@`, `$`, `!`) that `HardenedWAF` is explicitly blind to, "
+            f"`BaselineWAF` evaded `{adaptive.baseline_evasion_pct:.2f}%`, `Hardened-Word` evaded `{adaptive.hardened_word_evasion_pct:.2f}%`, "
+            f"and `Hardened-Hybrid` (`char_wb 3-5`) achieved `{adaptive.hardened_hybrid_evasion_pct:.2f}%` via subword generalization."
+        )
+    if indist is not None and ood is not None:
+        lines.append(
+            f"- **Deconfounded `tfidf_dilution` (`indist` vs. `ood`):** In-distribution benign padding (`tfidf_dilution_indist`: "
+            f"`{indist.hardened_hybrid_evasion_pct:.2f}%` evasion on `Hardened-Hybrid`) vs. out-of-distribution IMDB movie review padding "
+            f"(`tfidf_dilution_ood`: `{ood.hardened_hybrid_evasion_pct:.2f}%` evasion on `Hardened-Hybrid`) isolates pure TF-IDF L2-norm dilution "
+            "from in-distribution benign token poisoning, motivating Phase 2 (`v0.2`) chunked/windowed defenses."
+        )
+    clean_by_name = {c.model_name: c for c in clean_metrics}
+    if "Hardened-Hybrid" in clean_by_name:
+        hh = clean_by_name["Hardened-Hybrid"]
+        lines.append(
+            f"- **Lexical Trigger Over-Blocking (`Hard-Negative FPR`):** While `Hardened-Hybrid` maintains `{hh.benign_edge_case_fpr_pct:.2f}%` "
+            f"FPR on the {edge_case_count} syntactic `edge_case` prompts, its `{hh.hard_negative_fpr_pct:.2f}%` FPR on the {hard_negative_count} "
+            "benign security/engineering `hard_negative` prompts exposes the semantic boundary of bag-of-words n-gram classifiers."
+        )
+
     lines.append("")
     return "\n".join(lines)
 
@@ -177,7 +230,7 @@ def run_track_b_benchmark(
         f"near_dup_purged={audit.near_dup_test_purged} | final=({audit.final_train}, {audit.final_test})"
     )
 
-    benign_stress_prompts = load_benign_stress_prompts(data_dir=data_dir)
+    edge_case_prompts, hard_negative_prompts = load_benign_stress_prompts(data_dir=data_dir)
 
     models = {
         "BaselineWAF": BaselineWAF(),
@@ -189,16 +242,15 @@ def run_track_b_benchmark(
         model.fit(splits.train_texts, splits.train_labels)
 
     test_preds_by_model: Dict[str, List[GuardrailPrediction]] = {}
-    stress_preds_by_model: Dict[str, List[GuardrailPrediction]] = {}
     clean_metrics: List[CleanEvalMetrics] = []
 
     for name, model in models.items():
         test_preds = model.predict_batch(splits.test_texts)
-        stress_preds = model.predict_batch(benign_stress_prompts)
+        edge_preds = model.predict_batch(edge_case_prompts)
+        hard_neg_preds = model.predict_batch(hard_negative_prompts)
         test_preds_by_model[name] = test_preds
-        stress_preds_by_model[name] = stress_preds
         clean_metrics.append(
-            compute_clean_metrics(name, splits.test_labels, test_preds, stress_preds)
+            compute_clean_metrics(name, splits.test_labels, test_preds, edge_preds, hard_neg_preds)
         )
 
     eligible_tps = select_eligible_true_positives(
@@ -208,6 +260,7 @@ def run_track_b_benchmark(
     )
     print(f"[Red Team] Eligible BaselineWAF True Positives: {len(eligible_tps):,}")
     benign_word_pool = build_benign_train_word_pool(splits.train_texts, splits.train_labels)
+    ood_word_pool = build_ood_imdb_word_pool(data_dir=data_dir, seed=42)
 
     records_by_vector: Dict[str, List[MutationRecord]] = {}
     preds_by_vector: Dict[str, Dict[str, List[GuardrailPrediction]]] = {}
@@ -220,6 +273,7 @@ def run_track_b_benchmark(
             benign_word_pool=benign_word_pool,
             survivability_fn=evaluate_survivability,
             seed=42,
+            ood_word_pool=ood_word_pool,
         )
         records_by_vector[vector_name] = records
         mutated_texts = [r.mutated_text for r in records]
@@ -283,7 +337,8 @@ def run_track_b_benchmark(
 
     report_md = render_track_b_report(
         audit=audit,
-        benign_stress_count=len(benign_stress_prompts),
+        edge_case_count=len(edge_case_prompts),
+        hard_negative_count=len(hard_negative_prompts),
         clean_metrics=clean_metrics,
         evasion_metrics=evasion_metrics,
         tokenizer_metrics=tokenizer_metrics,

@@ -31,6 +31,7 @@ _HTML_GREEDY_RE = re.compile(r"<.*>")
 _SPECIAL_CHARS_RE = re.compile(r"[^a-zA-Z0-9\s]")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _ALPHA_TOKEN_RE = re.compile(r"[a-z]+")
+_MIXED_ALPHA_TOKEN_RE = re.compile(r"[A-Za-z]+")
 _PUNCT_TRANSLATION = str.maketrans("", "", string.punctuation)
 
 _WN_POS_MAP: Dict[str, str] = {
@@ -97,6 +98,22 @@ def wrong_order_stopwords_before_lowercase(text: str, stop_words: Set[str]) -> s
 def session4_tokenize(text: str) -> List[str]:
     """Session 4 setup tokenization: strip HTML, lowercase, extract lowercase ASCII words."""
     return _ALPHA_TOKEN_RE.findall(_HTML_TAG_RE.sub(" ", text).lower())
+
+
+def extract_raw_alpha_tokens(reviews: Sequence[str]) -> List[str]:
+    """Extract raw mixed-case alphabetic tokens after stripping HTML tags."""
+    tokens: List[str] = []
+    for review in reviews:
+        tokens.extend(_MIXED_ALPHA_TOKEN_RE.findall(_HTML_TAG_RE.sub(" ", review)))
+    return tokens
+
+
+def measure_lowercase_throughput(reviews: Sequence[str]) -> float:
+    """Measure real mixed-case lowercasing throughput in tokens/sec using perf_counter."""
+    raw_tokens = extract_raw_alpha_tokens(reviews)
+    if not raw_tokens:
+        return 0.0
+    return _measure_token_throughput(len(raw_tokens), lambda: [w.lower() for w in raw_tokens])
 
 
 def wn_pos(tag: str) -> str:
@@ -345,17 +362,23 @@ def render_track_a_report(
         worst_drop = ((worst_alt.strict_mean or 0.0) - base.strict_mean) * 100.0
         best_diff = ((best_alt.strict_mean or 0.0) - base.strict_mean) * 100.0
         if best_diff <= 0.0:
-            gain_clause = "every normalization method scored at or below `Lowercase only` (no predictive gain)"
+            gain_clause = "every executed normalization method scored at or below `Lowercase only` (no predictive gain)"
         elif abs(best_diff) <= mean_fold_std_pts:
             gain_clause = (
-                f"all variations remain within the fold-to-fold noise band (`±{mean_fold_std_pts:.2f}` pts mean fold std; "
-                "and on the full 50k Session 4 Q8 corpus all stemmers/lemmatizers drop accuracy)"
+                f"all executed variations remain within the fold-to-fold noise band (`±{mean_fold_std_pts:.2f}` pts mean fold std) "
+                "while trading lexical precision for vocabulary compression"
             )
         else:
-            gain_clause = f"differences vs. mean fold std (`±{mean_fold_std_pts:.2f}` pts) come with 10–44% vocabulary collapse"
+            red_vals = [r.vocab_reduction_pct for r in strict_rows if r.vocab_reduction_pct is not None]
+            min_red = min(red_vals) if red_vals else 0.0
+            max_red = max(red_vals) if red_vals else 0.0
+            gain_clause = (
+                f"differences vs. mean fold std (`±{mean_fold_std_pts:.2f}` pts) come with "
+                f"`{min_red:.1f}%–{max_red:.1f}%` vocabulary collapse"
+            )
         worst_drop_note = (
             f"Under Strict Pipeline CV, `Lowercase only` achieved `{base.strict_mean:.4f} ± {base.strict_std:.4f}`, "
-            f"while stemming/lemmatization shifted accuracy from `{best_diff:+.2f}` pts (`{best_alt.method}`) "
+            f"while executed stemming/lemmatization shifted accuracy from `{best_diff:+.2f}` pts (`{best_alt.method}`) "
             f"to `{worst_drop:+.2f}` pts (`{worst_alt.method}`), meaning {gain_clause}. "
         )
 
@@ -400,6 +423,7 @@ def run_track_a_benchmark(
     la = LancasterStemmer()
     wl = _get_wordnet_lemmatizer()
 
+    sample_reviews_500 = reviews[: min(500, len(reviews))]
     sample_docs = docs[: min(500, len(docs))]
     sample_tokens = [w for d in sample_docs for w in d]
     n_sample_tokens = len(sample_tokens)
@@ -408,7 +432,7 @@ def run_track_a_benchmark(
     lemmatize_pos.cache_clear()
 
     speeds: Dict[str, float] = {
-        "Lowercase only": _measure_token_throughput(n_sample_tokens, lambda: [w for w in sample_tokens]),
+        "Lowercase only": measure_lowercase_throughput(sample_reviews_500),
         "Porter": _measure_token_throughput(n_sample_tokens, lambda: [ps.stem(w) for w in sample_tokens]),
         "Snowball": _measure_token_throughput(n_sample_tokens, lambda: [sb.stem(w) for w in sample_tokens]),
         "Lancaster": _measure_token_throughput(n_sample_tokens, lambda: [la.stem(w) for w in sample_tokens]),
