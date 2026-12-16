@@ -143,24 +143,6 @@ Under Strict Pipeline CV, `Lowercase only` achieved `0.8967 ± 0.0032`, while ex
 
 
 === COMMAND 4: git diff --stat ===
-git : warning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it
-At line:1 char:1
-+ git diff --stat 2>&1 | Tee-Object -FilePath $logPath -Append
-+ ~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
-    + FullyQualifiedErrorId : NativeCommandError
- 
-warning: in the working copy of 'run_bench.py', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'src/blue_team/hardened_waf.py', LF will be replaced by CRLF the next time Git touches 
-it
-warning: in the working copy of 'src/common/data_hygiene.py', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'src/common/metrics.py', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'src/red_team/mutators.py', LF will be replaced by CRLF the next time Git touches it
-warning: in the working copy of 'src/red_team/survivability.py', LF will be replaced by CRLF the next time Git touches 
-it
-warning: in the working copy of 'src/track_a_imdb/imdb_benchmark.py', LF will be replaced by CRLF the next time Git 
-touches it
-warning: in the working copy of 'tests/test_pipeline.py', LF will be replaced by CRLF the next time Git touches it
  README.md                          |  54 +++----
  reports/human_audit_samples.md     | 190 +++++++++++-----------
  reports/track_a_imdb_report.md     |  16 +-

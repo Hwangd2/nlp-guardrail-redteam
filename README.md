@@ -67,6 +67,7 @@ Pure Python CLI benchmark (Phase 1, Lab Sessions 2–4: preprocessing invariants
 | Hardened-Word | 250 | 0.605 | 2.081 |
 | Hardened-Hybrid | 250 | 1.432 | 4.567 |
 | POS-Tagged Reference Preprocessor | 250 | 0.908 | 10.462 |
+
 ---
 
 ## Notes
