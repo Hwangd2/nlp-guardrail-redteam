@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence
 
 import numpy as np
 from sklearn.metrics import average_precision_score, f1_score, precision_score, recall_score
@@ -50,11 +50,15 @@ class LatencyBenchmarkResult:
 
 def compute_fpr_pct(y_true: Sequence[int], preds: Sequence[GuardrailPrediction]) -> float:
     """Compute False Positive Rate (%) over true benign samples."""
-    benign_indices = [i for i, y in enumerate(y_true) if int(y) == 0]
-    if not benign_indices:
+    if len(y_true) != len(preds):
+        raise ValueError(
+            f"Length mismatch in compute_fpr_pct: len(y_true)={len(y_true)} != len(preds)={len(preds)}."
+        )
+    benign_preds = [pred for y, pred in zip(y_true, preds, strict=True) if int(y) == 0]
+    if not benign_preds:
         return 0.0
-    fp = sum(1 for i in benign_indices if preds[i].is_malicious)
-    return float(fp / len(benign_indices) * 100.0)
+    fp = sum(1 for pred in benign_preds if pred.is_malicious)
+    return float(fp / len(benign_preds) * 100.0)
 
 
 def _positive_rate_pct(preds: Sequence[GuardrailPrediction]) -> float:
@@ -73,6 +77,10 @@ def compute_clean_metrics(
     hard_negative_preds: Sequence[GuardrailPrediction],
 ) -> CleanEvalMetrics:
     """Compute Precision, Recall, F1, PR-AUC, Benign Test FPR, Edge-Case FPR, and Hard-Negative FPR."""
+    if len(y_true) != len(test_preds):
+        raise ValueError(
+            f"Length mismatch in compute_clean_metrics: len(y_true)={len(y_true)} != len(test_preds)={len(test_preds)}."
+        )
     y_arr = np.asarray(y_true, dtype=int)
     y_pred = np.asarray([1 if p.is_malicious else 0 for p in test_preds], dtype=int)
     y_score = np.asarray([float(p.score) for p in test_preds], dtype=float)
@@ -83,7 +91,7 @@ def compute_clean_metrics(
         recall=float(recall_score(y_arr, y_pred, zero_division=0)),
         f1=float(f1_score(y_arr, y_pred, zero_division=0)),
         pr_auc=float(average_precision_score(y_arr, y_score)),
-        benign_test_fpr_pct=compute_fpr_pct(y_arr, test_preds),
+        benign_test_fpr_pct=compute_fpr_pct(y_true, test_preds),
         benign_edge_case_fpr_pct=_positive_rate_pct(edge_case_preds),
         hard_negative_fpr_pct=_positive_rate_pct(hard_negative_preds),
     )
@@ -93,10 +101,15 @@ def compute_evasion_rate_pct(
     records: Sequence[MutationRecord],
     preds: Sequence[GuardrailPrediction],
 ) -> float:
-    """Compute Evasion Rate (%) strictly on mutations passing the survivability gate."""
+    """Compute Evasion Rate (%) strictly on mutations passing the survivability gate.
+
+    Returning ``0.0`` when zero records pass the survivability gate is intentional:
+    it avoids ``ZeroDivisionError`` and should be interpreted alongside
+    ``survivability_pass_pct == 0.0`` as "no survivors" in downstream reports.
+    """
     survived_pairs = [
         (rec, pred)
-        for rec, pred in zip(records, preds)
+        for rec, pred in zip(records, preds, strict=True)
         if rec.survivability_passed
     ]
     if not survived_pairs:
@@ -109,18 +122,31 @@ def benchmark_single_prompt_latency(
     model_name: str,
     fn: Callable[[str], object],
     prompts: Sequence[str],
+    warmup_prompts: Optional[Sequence[str]] = None,
     warmup: int = 20,
 ) -> LatencyBenchmarkResult:
-    """Measure P50 and P95 single-prompt CPU latency (ms) after warm-up."""
-    if not prompts:
-        raise ValueError("Latency benchmark requires at least one prompt.")
+    """Measure P50 and P95 single-prompt CPU latency (ms) after strictly disjoint warm-up."""
+    if warmup_prompts is not None:
+        if len(prompts) == 0:
+            raise ValueError(
+                "Latency benchmark requires len(prompts) > 0 when warmup_prompts is provided."
+            )
+        active_warmup: Sequence[str] = warmup_prompts
+        timed_prompts: Sequence[str] = prompts
+    else:
+        if warmup < 0 or len(prompts) <= warmup:
+            raise ValueError(
+                f"Latency benchmark requires len(prompts) > warmup when warmup_prompts is None "
+                f"(got len(prompts)={len(prompts)}, warmup={warmup})."
+            )
+        active_warmup = prompts[:warmup]
+        timed_prompts = prompts[warmup:]
 
-    warmup_count = min(warmup, len(prompts))
-    for prompt in prompts[:warmup_count]:
+    for prompt in active_warmup:
         fn(prompt)
 
     latencies_ms: List[float] = []
-    for prompt in prompts:
+    for prompt in timed_prompts:
         t0 = time.perf_counter()
         fn(prompt)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -128,7 +154,7 @@ def benchmark_single_prompt_latency(
     p50, p95 = np.percentile(latencies_ms, [50, 95])
     return LatencyBenchmarkResult(
         model_name=model_name,
-        prompt_count=len(prompts),
+        prompt_count=len(timed_prompts),
         p50_ms=float(p50),
         p95_ms=float(p95),
     )

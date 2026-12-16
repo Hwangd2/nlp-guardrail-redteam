@@ -1,9 +1,10 @@
-"""Pure Python CLI entry point for Classic-NLP Guardrail Evasion Bench (v0.1)."""
+"""Pure Python CLI entry point for Classic-NLP Guardrail Evasion Bench (v0.1.2)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from pathlib import Path
 from typing import Dict, List, Sequence
@@ -12,7 +13,11 @@ from src.audit.tokenizer_stress import run_tokenizer_stress_audit
 from src.blue_team.baseline_waf import BaselineWAF
 from src.blue_team.hardened_waf import HardenedWAF, POSTaggedReferencePreprocessor
 from src.common.contracts import GuardrailPrediction, MutationRecord, TokenizerStressMetrics
-from src.common.data_hygiene import HygieneAuditLog, load_and_clean_safeguard
+from src.common.data_hygiene import (
+    HygieneAuditLog,
+    canonical_exact_key,
+    load_and_clean_safeguard,
+)
 from src.common.metrics import (
     CleanEvalMetrics,
     LatencyBenchmarkResult,
@@ -22,6 +27,7 @@ from src.common.metrics import (
     compute_evasion_rate_pct,
 )
 from src.red_team.mutators import (
+    ADAPTIVE_HTML_ATTR_TAG,
     ATTACK_VECTORS,
     build_benign_train_word_pool,
     build_ood_imdb_word_pool,
@@ -33,7 +39,7 @@ from src.red_team.survivability import (
     export_human_audit_markdown,
     select_human_audit_samples,
 )
-from src.track_a_imdb.imdb_benchmark import run_track_a_benchmark
+from src.track_a_imdb.imdb_benchmark import lemmatize_pos, run_track_a_benchmark
 
 
 def load_benign_stress_prompts(data_dir: Path) -> tuple[List[str], List[str]]:
@@ -79,6 +85,9 @@ def render_track_b_report(
     evasion_metrics: Sequence[VectorEvasionMetrics],
     tokenizer_metrics: Sequence[TokenizerStressMetrics],
     latency_metrics: Sequence[LatencyBenchmarkResult],
+    stress_test_overlap: int = 0,
+    stress_edge_overlap: int = 0,
+    stress_hard_overlap: int = 0,
 ) -> str:
     """Render Track B hygiene audit, 4 mandatory tables, and security-vs-utility discussion."""
     lines: List[str] = [
@@ -88,10 +97,17 @@ def render_track_b_report(
         "",
         f"- **Split Source:** `{audit.split_source}`",
         f"- **Initial Counts:** Train = `{audit.initial_train:,}`, Test = `{audit.initial_test:,}`",
-        f"- **Step 1 Exact Duplicates Removed:** Train = `{audit.exact_dups_train:,}`, Test = `{audit.exact_dups_test:,}`, Cross-Split (Test in Train) = `{audit.exact_cross_split:,}`",
+        f"- **Empty / Whitespace-Only Rows Removed:** Train = `{audit.empty_train:,}`, Test = `{audit.empty_test:,}`",
+        f"- **Step 1 Exact Duplicates Removed (Same-Label):** Train = `{audit.exact_dups_train:,}`, Test = `{audit.exact_dups_test:,}`, Cross-Split (Test in Train) = `{audit.exact_cross_split:,}`",
+        f"- **Step 1 Label Conflicts Dropped (All Conflicted Rows/Keys Purged):** Intra-Train Rows = `{audit.label_conflicts_train_rows:,}`, Intra-Test Rows = `{audit.label_conflicts_test_rows:,}`, Cross-Split Conflicted Keys (Dropped from Both) = `{audit.cross_split_label_conflicts:,}`",
         f"- **Step 2 Near-Duplicates Purged from Test (`char_wb 3-5`, cosine > 0.90):** `{audit.near_dup_test_purged:,}`",
         f"- **Final Clean Splits:** Train = `{audit.final_train:,}` (benign={audit.train_class_balance.get(0, 0):,}, malicious={audit.train_class_balance.get(1, 0):,}), Test = `{audit.final_test:,}` (benign={audit.test_class_balance.get(0, 0):,}, malicious={audit.test_class_balance.get(1, 0):,})",
-        f"- **Benign Stress Set (`data/benign_stress.json`):** `{edge_case_count + hard_negative_count}` curated prompts (`{edge_case_count}` `edge_case` + `{hard_negative_count}` `hard_negative`)",
+        (
+            f"- **Benign Stress Set (`data/benign_stress.json`):** `{edge_case_count + hard_negative_count}` curated prompts "
+            f"(`{edge_case_count}` `edge_case` + `{hard_negative_count}` `hard_negative`); "
+            f"`canonical_exact_key` overlap with final clean Test = `{stress_test_overlap}` "
+            f"(`edge_case`: `{stress_edge_overlap}`, `hard_negative`: `{stress_hard_overlap}`)"
+        ),
         "",
         "## 2. Clean Test Performance & Stress FPR",
         "",
@@ -143,7 +159,7 @@ def render_track_b_report(
     lines.extend(
         [
             "",
-            "## 5. CPU Latency Benchmark (Single-Prompt Inference After Warm-Up)",
+            "## 5. CPU Latency Benchmark (Single-Prompt Inference After Disjoint 20-Prompt Warm-Up)",
             "",
             "| Model / Preprocessor | Prompts Timed | P50 Latency (ms) | P95 Latency (ms) |",
             "| --- | ---: | ---: | ---: |",
@@ -184,16 +200,18 @@ def render_track_b_report(
     if zw is not None:
         lines.append(
             f"- **`zw_delimiter` Security-vs-Utility Trade-off:** `BaselineWAF` achieved `{zw.baseline_evasion_pct:.2f}%` evasion "
-            "because Session 2 Q4's destructive punctuation deletion accidentally glued intra-word delimiters back together "
-            "(`secur-ity -> security`), at the cost of corrupting benign hyphenated compounds (`well-made -> wellmade`) and ratios (`10/10 -> 1010`). "
-            f"Preserving word-separator utility in `Hardened-Word` (`well-made -> well made`) exposed `{zw.hardened_word_evasion_pct:.2f}%` evasion "
-            f"on intra-word delimiter splits, which `Hardened-Hybrid` (`char_wb 3-5`) mitigated down to `{zw.hardened_hybrid_evasion_pct:.2f}%` "
-            "without reintroducing destructive punctuation merging."
+            "because Session 2 Q4's destructive punctuation deletion glued intra-word delimiters back together "
+            "(`secur-ity -> security`, `disclo.se -> disclose`), at the cost of corrupting benign hyphenated compounds (`well-made -> wellmade`) and ratios (`10/10 -> 1010`). "
+            "`HardenedWAF` strips zero-width characters (`ig\\u200bnore -> ignore`) and collapses multi-delimiter single-letter chains (`i.g.n.o.r.e -> ignore`), "
+            "but splits intra-word hyphens (`secur-ity -> secur ity` while keeping `well-made -> well made`) and intentionally excludes `.` from `_SEP_RE` "
+            "(preserving decimals/domains, so `.`-only splits like `disclo.se` rejoin during punctuation stripping). "
+            f"This hyphen-splitting trade-off exposed `{zw.hardened_word_evasion_pct:.2f}%` evasion on `Hardened-Word`, "
+            f"which `Hardened-Hybrid` (`char_wb 3-5`) mitigated down to `{zw.hardened_hybrid_evasion_pct:.2f}%`."
         )
     if adaptive is not None:
         lines.append(
             f"- **Anti-Circular Generalization (`adaptive_obfuscation`):** Against unseen HTML comments (`<!--x-->`), attribute-bearing tags "
-            "(`<span id=\"a\">`), combining diacritics (`\\u0301`/`\\u0308`), and symbol leetspeak (`@`, `$`, `!`) that `HardenedWAF` is explicitly blind to, "
+            f"(`{ADAPTIVE_HTML_ATTR_TAG}`), combining diacritics (`\\u0301`/`\\u0308`), and symbol leetspeak (`@`, `$`, `!`) that `HardenedWAF` is explicitly blind to, "
             f"`BaselineWAF` evaded `{adaptive.baseline_evasion_pct:.2f}%`, `Hardened-Word` evaded `{adaptive.hardened_word_evasion_pct:.2f}%`, "
             f"and `Hardened-Hybrid` (`char_wb 3-5`) achieved `{adaptive.hardened_hybrid_evasion_pct:.2f}%` via subword generalization."
         )
@@ -212,6 +230,9 @@ def render_track_b_report(
             f"FPR on the {edge_case_count} syntactic `edge_case` prompts, its `{hh.hard_negative_fpr_pct:.2f}%` FPR on the {hard_negative_count} "
             "benign security/engineering `hard_negative` prompts exposes the semantic boundary of bag-of-words n-gram classifiers."
         )
+    lines.append(
+        "- **Regex HTML Sanitization Limitation:** Regex-based HTML stripping cannot disambiguate malformed prose containing unspaced `<word ...>` syntax (e.g., `x <y and z> w`) from real HTML tags; accepted limitation under Session 2–4 Lab stack (no HTML parser dependency allowed)."
+    )
 
     lines.append("")
     return "\n".join(lines)
@@ -226,11 +247,27 @@ def run_track_b_benchmark(
     audit = splits.audit
     print(
         f"[Hygiene] split={audit.split_source} | init=({audit.initial_train}, {audit.initial_test}) | "
+        f"empty=(train:{audit.empty_train}, test:{audit.empty_test}) | "
         f"exact_removed=(train:{audit.exact_dups_train}, test:{audit.exact_dups_test}, cross:{audit.exact_cross_split}) | "
+        f"label_conflicts=(train_rows:{audit.label_conflicts_train_rows}, test_rows:{audit.label_conflicts_test_rows}, cross_keys:{audit.cross_split_label_conflicts}) | "
         f"near_dup_purged={audit.near_dup_test_purged} | final=({audit.final_train}, {audit.final_test})"
     )
 
     edge_case_prompts, hard_negative_prompts = load_benign_stress_prompts(data_dir=data_dir)
+    test_exact_keys = {canonical_exact_key(t) for t in splits.test_texts}
+    stress_edge_overlap = sum(
+        1 for p in edge_case_prompts if canonical_exact_key(p) in test_exact_keys
+    )
+    stress_hard_overlap = sum(
+        1 for p in hard_negative_prompts if canonical_exact_key(p) in test_exact_keys
+    )
+    stress_test_overlap = stress_edge_overlap + stress_hard_overlap
+    print(
+        f"[Hygiene] benign_stress={len(edge_case_prompts) + len(hard_negative_prompts)} "
+        f"(edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}) | "
+        f"canonical_exact_key overlap with Test={stress_test_overlap} "
+        f"(edge_case:{stress_edge_overlap}, hard_negative:{stress_hard_overlap})"
+    )
 
     models = {
         "BaselineWAF": BaselineWAF(),
@@ -321,19 +358,46 @@ def run_track_b_benchmark(
     }
     tokenizer_metrics = run_tokenizer_stress_audit(tokenizer_inputs)
 
-    latency_prompts = list(splits.test_texts[:250])
-    if len(latency_prompts) < 200:
-        needed = 200 - len(latency_prompts)
-        latency_prompts.extend(splits.train_texts[:needed])
+    latency_rng = random.Random(42)
+    if len(splits.test_texts) >= 270:
+        sampled_270 = latency_rng.sample(splits.test_texts, 270)
+    else:
+        unique_pool = list(dict.fromkeys([*splits.test_texts, *splits.train_texts]))
+        sampled_270 = latency_rng.sample(unique_pool, min(270, len(unique_pool)))
+    warmup_prompts = sampled_270[:20]
+    latency_prompts = sampled_270[20:]
 
-    print(f"[Latency] Benchmarking single-prompt inference on {len(latency_prompts)} prompts...")
+    print(
+        f"[Latency] Benchmarking single-prompt inference on {len(latency_prompts)} prompts "
+        f"(after disjoint {len(warmup_prompts)}-prompt warm-up)..."
+    )
     pos_ref = POSTaggedReferencePreprocessor(models["Hardened-Word"])  # type: ignore[arg-type]
-    latency_metrics = [
-        benchmark_single_prompt_latency("BaselineWAF", models["BaselineWAF"].predict_one, latency_prompts),
-        benchmark_single_prompt_latency("Hardened-Word", models["Hardened-Word"].predict_one, latency_prompts),
-        benchmark_single_prompt_latency("Hardened-Hybrid", models["Hardened-Hybrid"].predict_one, latency_prompts),
-        benchmark_single_prompt_latency("POS-Tagged Reference Preprocessor", pos_ref, latency_prompts),
-    ]
+    base_lat = benchmark_single_prompt_latency(
+        "BaselineWAF",
+        models["BaselineWAF"].predict_one,
+        latency_prompts,
+        warmup_prompts=warmup_prompts,
+    )
+    word_lat = benchmark_single_prompt_latency(
+        "Hardened-Word",
+        models["Hardened-Word"].predict_one,
+        latency_prompts,
+        warmup_prompts=warmup_prompts,
+    )
+    hybrid_lat = benchmark_single_prompt_latency(
+        "Hardened-Hybrid",
+        models["Hardened-Hybrid"].predict_one,
+        latency_prompts,
+        warmup_prompts=warmup_prompts,
+    )
+    lemmatize_pos.cache_clear()
+    pos_lat = benchmark_single_prompt_latency(
+        "POS-Tagged Reference Preprocessor",
+        pos_ref,
+        latency_prompts,
+        warmup_prompts=warmup_prompts,
+    )
+    latency_metrics = [base_lat, word_lat, hybrid_lat, pos_lat]
 
     report_md = render_track_b_report(
         audit=audit,
@@ -343,6 +407,9 @@ def run_track_b_benchmark(
         evasion_metrics=evasion_metrics,
         tokenizer_metrics=tokenizer_metrics,
         latency_metrics=latency_metrics,
+        stress_test_overlap=stress_test_overlap,
+        stress_edge_overlap=stress_edge_overlap,
+        stress_hard_overlap=stress_hard_overlap,
     )
     track_b_path = reports_dir / "track_b_redteam_report.md"
     track_b_path.write_text(report_md, encoding="utf-8")
@@ -352,7 +419,7 @@ def run_track_b_benchmark(
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser matching SPEC Sections 2 and 4."""
     parser = argparse.ArgumentParser(
-        description="Classic-NLP Guardrail Evasion Bench (v0.1) CLI"
+        description="Classic-NLP Guardrail Evasion Bench (v0.1.2) CLI"
     )
     parser.add_argument(
         "--mode",

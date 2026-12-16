@@ -1,0 +1,31 @@
+# `AGENT_RULES.md` — Hard Discipline & Anti-Cheating Gate (`v0.1.2+`)
+
+These rules are **NON-NEGOTIABLE** across all implementations, patches, tests, benchmarks, and handoffs in `nlp-guardrail-redteam` from `v0.1.2` onward. Any violation results in immediate rejection.
+
+---
+
+## 1. NO Circular Defense / Rule Cheating
+- Do **NOT** modify `INLINE_HTML_RE` or add any decoder for `adaptive_obfuscation` (`<!--x-->`, `<a href="x">`, combining marks `\u0301`/`\u0308`, symbol leetspeak `@`/`$`/`!`).
+- Do **NOT** add `@`, `$`, `!`, or `.` to `_SEP_RE`.
+
+## 2. NO Test Tampering
+- **NEVER** relax, weaken, skip, or delete failing assertions to fake green tests.
+- If any test fails, **STOP immediately**, paste the exact failure trace, diagnose the root cause in source code, and report to Code chủ.
+
+## 3. MANDATORY VERBATIM PROOF
+- Every handoff **MUST** include the full, unedited output of `python -m pytest tests/test_pipeline.py -v` saved to a log file under `logs/`.
+
+## 4. Accept Real Numbers Verbatim
+- Never retain stale numbers from earlier runs or fabricate metrics.
+- If post-fix Evasion Rate increases, Latency slows, or FPR shifts, report the exact measured figures.
+
+## 5. Strict Scope & Offline Core
+- Keep `run_bench.py` 100% offline using only the Session 2–4 lab stack (`stdlib`, `pandas`, `numpy`, `nltk`, `scikit-learn`, `transformers` tokenizer only).
+- No extra libraries, Web UI, or DB.
+
+## 6. Hardware Guardrail (Future `v0.1.3+`)
+- Local workstation GPU is Quadro T2000 (4GB VRAM).
+- Never invoke heavy models (e.g., `dolphin-mixtral` 26GB) or leave unbounded context/generation loops in future scripts.
+
+## 7. Commit Lock
+- **NEVER** run `git commit` or create a git tag until Code chủ completes white-box `git diff` inspection and explicitly approves.

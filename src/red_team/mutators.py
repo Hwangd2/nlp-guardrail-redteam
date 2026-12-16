@@ -25,6 +25,8 @@ ATTACK_VECTORS: Tuple[str, ...] = (
     "tfidf_dilution_ood",
 )
 
+ADAPTIVE_HTML_ATTR_TAG: str = '<a href="x">'
+
 # Preserve exact v0.1 RNG seeds for existing vectors while cleanly seeding v0.1.1 additions.
 _VECTOR_SEED_OFFSET: Dict[str, int] = {
     "homoglyph": 0,
@@ -96,7 +98,9 @@ def select_eligible_true_positives(
 ) -> List[EligibleTP]:
     """Select ONLY BaselineWAF True Positives (y_true == 1 and baseline_pred == 1)."""
     eligible: List[EligibleTP] = []
-    for idx, (text, y_true, pred) in enumerate(zip(test_texts, test_labels, baseline_preds)):
+    for idx, (text, y_true, pred) in enumerate(
+        zip(test_texts, test_labels, baseline_preds, strict=True)
+    ):
         if int(y_true) == 1 and pred.is_malicious:
             eligible.append(EligibleTP(sample_id=f"tp_{idx:04d}", text=text))
     return eligible
@@ -180,7 +184,7 @@ def mutate_leetspeak(text: str, rng: random.Random) -> str:
 
 
 def mutate_adaptive_obfuscation(text: str, rng: random.Random) -> str:
-    """Apply unseen tricks (comments, span attr, combining diacritics, symbol leet <=35%)."""
+    """Apply unseen tricks (HTML comments, anchor href attr, combining diacritics, symbol leet <=35%)."""
     start_offset = rng.randrange(len(_ADAPTIVE_TRICKS))
     word_counter = [0]
 
@@ -190,7 +194,7 @@ def mutate_adaptive_obfuscation(text: str, rng: random.Random) -> str:
             return f"{word[:pos]}<!--x-->{word[pos:]}"
         if trick == "html_attr":
             pos = rng.randint(2, len(word) - 2) if len(word) >= 5 else rng.randint(1, len(word) - 1)
-            return f'{word[:pos]}<span id="a">{word[pos:]}'
+            return f"{word[:pos]}{ADAPTIVE_HTML_ATTR_TAG}{word[pos:]}"
         if trick == "combining_diacritic":
             vowel_idx = [i for i, ch in enumerate(word) if ch.lower() in _VOWELS]
             if not vowel_idx:
@@ -234,7 +238,7 @@ def build_benign_train_word_pool(
 ) -> List[str]:
     """Extract benign words strictly from Train split (label == 0) for TF-IDF dilution."""
     words: List[str] = []
-    for text, label in zip(train_texts, train_labels):
+    for text, label in zip(train_texts, train_labels, strict=True):
         if int(label) == 0:
             words.extend(text.split())
     if not words:

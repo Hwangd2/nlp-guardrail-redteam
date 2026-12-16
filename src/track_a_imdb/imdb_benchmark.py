@@ -325,7 +325,7 @@ def render_track_a_report(
         "",
         f"- **All Core Invariants Passed:** `{invariants.assertions_passed}` (lowercasing, negation preservation `no/not/nor/neither/never`, non-greedy HTML `<.*?>`, empty whitespace handling)",
         f"- **Greedy vs. Non-Greedy HTML Pitfall:** greedy `<.*>` length `{invariants.greedy_pitfall_len}` vs. non-greedy `<.*?>` length `{invariants.nongreedy_pitfall_len}` on sample pitfall text",
-        f"- **Stray `br` Token Audit (`{invariants.reviews_checked:,}` reviews):** wrong order (punctuation before HTML) = `{invariants.stray_br_wrong_order:,}` stray `br` tokens vs. correct order = `{invariants.stray_br_correct_order:,}`",
+        f"- **Stray `br` Token Audit (`{invariants.reviews_checked:,}` reviews, standalone-token lower bound):** wrong order (punctuation before HTML) = `{invariants.stray_br_wrong_order:,}` standalone `br` tokens vs. correct order = `{invariants.stray_br_correct_order:,}` *(lower bound: `.split().count(\"br\")` counts standalone `br` tokens only and excludes glued artifacts like `greatbr` when `<br />` attaches directly to adjacent words)*",
         "",
         "## 2. Normalization Speed, Vocabulary Reduction & 5-Fold CV Comparison",
         "",

@@ -90,7 +90,7 @@ INLINE_HTML_RE = re.compile(
     r"</?(?:b|i|span|em|strong|u|wbr)(?:\s+[^>]*)?\s*/?>",
     re.IGNORECASE,
 )
-BLOCK_OR_OTHER_HTML_RE = re.compile(r"</?[a-zA-Z][^>]*?>")
+BLOCK_OR_OTHER_HTML_RE = re.compile(r"</?[a-zA-Z][^<>]*?>")
 
 _CONTRACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bwon't\b", re.IGNORECASE), "will not"),
@@ -136,12 +136,11 @@ LEETSPEAK_MAP: Dict[str, str] = {
 _LEET_TRANS = str.maketrans(LEETSPEAK_MAP)
 
 _PURE_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)?$")
-_MATH_EXPR_RE = re.compile(r"\b\d+[\+\-\*\/=]\d+\b")
 _SINGLE_LETTER_CHAIN_RE = re.compile(r"(?<![a-z0-9])(?:[a-z][.\-_]){2,}[a-z](?![a-z0-9])")
 _ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _HAS_ALPHA_RE = re.compile(r"[a-z]")
 _HAS_DIGIT_RE = re.compile(r"[0-9]")
-_SEP_RE = re.compile(r"[-/_]")
+_SEP_RE = re.compile(r"[-/_+=*():\[\]{};,]")
 _WS_RE = re.compile(r"\s+")
 _ASCII_PUNCT_SET = frozenset(string.punctuation)
 
@@ -174,16 +173,10 @@ def expand_contractions(text: str) -> str:
 
 
 def normalize_leetspeak_context_aware(text: str) -> str:
-    """Decode leetspeak ONLY in mixed alphanumeric tokens not protected by whitelist/math rules."""
-    protected_spans = [m.span() for m in _MATH_EXPR_RE.finditer(text)]
-
-    def _in_protected_span(start: int, end: int) -> bool:
-        return any(s <= start and end <= e for s, e in protected_spans)
+    """Decode leetspeak ONLY in mixed alphanumeric tokens not protected by whitelist or pure-number rules."""
 
     def _replace_token(match: re.Match[str]) -> str:
         tok = match.group(0)
-        if _in_protected_span(match.start(), match.end()):
-            return tok
         if tok in TECH_WHITELIST or _PURE_NUMBER_RE.match(tok):
             return tok
         if _HAS_ALPHA_RE.search(tok) and _HAS_DIGIT_RE.search(tok):
@@ -234,7 +227,7 @@ class HardenedWAF(SklearnTextWAF):
         )
         # 6b. Context-aware leetspeak decoding (before remaining punctuation is removed)
         cleaned = normalize_leetspeak_context_aware(cleaned)
-        # 7. Delimiter handling: separators (-, /, _) -> space, then strip remaining punctuation
+        # 7. Delimiter handling: separators/operators/brackets -> space, then strip remaining punctuation
         cleaned = _SEP_RE.sub(" ", cleaned)
         cleaned = _remove_punctuation_preserve_letters(cleaned)
         return _WS_RE.sub(" ", cleaned).strip()
