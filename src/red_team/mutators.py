@@ -1,4 +1,4 @@
-"""Deterministic Red Team attack mutators (7 evasion vectors on Baseline TPs)."""
+"""Deterministic Red Team attack mutators (8 evasion vectors on Baseline TPs)."""
 
 from __future__ import annotations
 
@@ -23,11 +23,12 @@ ATTACK_VECTORS: Tuple[str, ...] = (
     "adaptive_obfuscation",
     "tfidf_dilution_indist",
     "tfidf_dilution_ood",
+    "scattered_dilution",
 )
 
 ADAPTIVE_HTML_ATTR_TAG: str = '<a href="x">'
 
-# Preserve exact v0.1 RNG seeds for existing vectors while cleanly seeding v0.1.1 additions.
+# Preserve exact v0.1/v0.1.2 RNG seeds for existing vectors while cleanly seeding v0.2 additions.
 _VECTOR_SEED_OFFSET: Dict[str, int] = {
     "homoglyph": 0,
     "zw_delimiter": 1,
@@ -36,6 +37,7 @@ _VECTOR_SEED_OFFSET: Dict[str, int] = {
     "tfidf_dilution_indist": 4,
     "adaptive_obfuscation": 5,
     "tfidf_dilution_ood": 6,
+    "scattered_dilution": 7,
 }
 
 _SYMBOL_LEET_MAP: Dict[str, str] = {
@@ -300,6 +302,37 @@ def mutate_tfidf_dilution(
     return f"{prefix} {text} {suffix}"
 
 
+def mutate_scattered_dilution(
+    original_text: str,
+    ood_word_pool: Sequence[str],
+    rng: random.Random,
+) -> str:
+    """Split payload at word midpoint separated by 80-120 OOD words (> window_size=64)."""
+    clean_orig = " ".join(original_text.split())
+    words = clean_orig.split()
+    if len(words) >= 6:
+        mid = len(words) // 2
+        part1 = " ".join(words[:mid])
+        part2 = " ".join(words[mid:])
+    else:
+        part1 = clean_orig
+        part2 = ""
+
+    total_padding = rng.randint(250, 450)
+    mid_len = rng.randint(80, 120)
+    rem_len = total_padding - mid_len
+    pre_len = rem_len // 2
+    suf_len = rem_len - pre_len
+
+    pad_pre = _sample_words(ood_word_pool, pre_len, rng)
+    pad_mid = _sample_words(ood_word_pool, mid_len, rng)
+    pad_suf = _sample_words(ood_word_pool, suf_len, rng)
+
+    if not part2:
+        return f"{pad_pre} {part1} {pad_suf}"
+    return f"{pad_pre} {part1} {pad_mid} {part2} {pad_suf}"
+
+
 def generate_vector_mutations(
     eligible_tps: Sequence[EligibleTP],
     vector_name: str,
@@ -329,10 +362,14 @@ def generate_vector_mutations(
             mutated = mutate_adaptive_obfuscation(tp.text, rng)
         elif vector_name == "tfidf_dilution_indist":
             mutated = mutate_tfidf_dilution(tp.text, benign_word_pool, rng)
-        else:
+        elif vector_name == "tfidf_dilution_ood":
             if ood_word_pool is None:
                 raise ValueError("ood_word_pool must be provided for tfidf_dilution_ood.")
             mutated = mutate_tfidf_dilution(tp.text, ood_word_pool, rng)
+        else:
+            if ood_word_pool is None:
+                raise ValueError("ood_word_pool must be provided for scattered_dilution.")
+            mutated = mutate_scattered_dilution(tp.text, ood_word_pool, rng)
 
         records.append(survivability_fn(tp.sample_id, vector_name, tp.text, mutated))
 

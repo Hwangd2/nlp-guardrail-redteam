@@ -1,0 +1,279 @@
+=== COMMAND 1: pytest -v ===
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\Admin\AppData\Local\Programs\Python\Python311\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\Admin\Desktop\ds&AI\sem3\NLP\dumike\nlp-guardrail-redteam
+plugins: anyio-4.13.0
+collecting ... collected 31 items
+
+tests/test_pipeline.py::test_shared_contracts_dataclasses_and_base_waf PASSED [  3%]
+tests/test_pipeline.py::test_session2_preprocessing_invariants_and_negation PASSED [  6%]
+tests/test_pipeline.py::test_session2_order_sensitivity_bugs_and_audit PASSED [  9%]
+tests/test_pipeline.py::test_session4_pos_mapping_and_noun_default_pitfall PASSED [ 12%]
+tests/test_pipeline.py::test_strict_pipeline_cv_avoids_validation_vocab_leakage PASSED [ 16%]
+tests/test_pipeline.py::test_hardened_waf_unicode_homoglyph_invisible_and_html PASSED [ 19%]
+tests/test_pipeline.py::test_hardened_waf_context_aware_leetspeak_and_delimiters PASSED [ 22%]
+tests/test_pipeline.py::test_baseline_waf_digit_and_obfuscation_blindness PASSED [ 25%]
+tests/test_pipeline.py::test_data_hygiene_two_step_dedup_and_near_dup_purge PASSED [ 29%]
+tests/test_pipeline.py::test_data_hygiene_conflicts_row_conservation_and_final_balances PASSED [ 32%]
+tests/test_pipeline.py::test_red_team_eligibility_determinism_and_survivability PASSED [ 35%]
+tests/test_pipeline.py::test_evasion_rate_fpr_and_strict_length_checks PASSED [ 38%]
+tests/test_pipeline.py::test_latency_benchmark_disjoint_warmup_and_guards PASSED [ 41%]
+tests/test_pipeline.py::test_waf_fit_and_predict_contract_and_benign_stress_json PASSED [ 45%]
+tests/test_pipeline.py::test_inline_html_regex_does_not_match_anchor_tag PASSED [ 48%]
+tests/test_pipeline.py::test_canonical_decode_adaptive_html_and_comparisons PASSED [ 51%]
+tests/test_pipeline.py::test_survivability_ast_static_isolation_and_routing PASSED [ 54%]
+tests/test_pipeline.py::test_adaptive_obfuscation_anti_circularity_and_survivability PASSED [ 58%]
+tests/test_pipeline.py::test_tfidf_dilution_ood_containment_and_mixed_case_lowercase_timing PASSED [ 61%]
+tests/test_pipeline.py::test_tokenizer_stress_audit_distilbert PASSED    [ 64%]
+tests/test_pipeline.py::test_t2_f1_f4_survivability_validation_and_empty_input_guard PASSED [ 67%]
+tests/test_pipeline.py::test_t2_f2_adaptive_context_aware_symbols_and_no_self_cancellation PASSED [ 70%]
+tests/test_pipeline.py::test_asymmetric_reference_survivability_floor_identical_input PASSED [ 74%]
+tests/test_pipeline.py::test_t3_f1_cross_split_conflict_propagation_and_exact_row_conservation PASSED [ 77%]
+tests/test_pipeline.py::test_t4_f1_sep_re_and_unseen_symbol_leetspeak_guard PASSED [ 80%]
+tests/test_pipeline.py::test_s5_s6_toy_corpus_and_tweets_real_audit PASSED [ 83%]
+tests/test_pipeline.py::test_bow_counts_and_windowed_waf_fast_path_overlap_dos_and_batch_parity PASSED [ 87%]
+tests/test_pipeline.py::test_middle_payload_evasion_under_head_tail_cap PASSED [ 90%]
+tests/test_pipeline.py::test_windowed_waf_oof_calibration_isolation PASSED [ 93%]
+tests/test_pipeline.py::test_scattered_dilution_and_human_audit_32_samples_schema PASSED [ 96%]
+tests/test_pipeline.py::test_inter_window_gap_evasion_under_max_windows_cap PASSED [100%]
+
+============================= 31 passed in 17.73s =============================
+
+=== COMMAND 2 IMMUTABILITY PROOF (NOT RE-RUN) ===
+SHA256 src/track_a_imdb/bow_tfidf_benchmark.py = C028B71BE2182044153C98D364FBC72A987F46E0DD2E912FF8E0A05F585B4116
+SHA256 reports/track_a_s56_bow_tfidf_report.md = 008ED19100C4CD77DCD73B28F6CFCB127B4C4CECD2E6113940072B3BC32D774A
+=== COMMAND 2: run_bench --mode bow_tfidf --sample 0 ===
+[Track A S5-S6] Running BoW & TF-IDF benchmark (sample=0)...
+[Track A S5] Auditing data/Tweets.csv (14,640 rows)...
+[Track A S6] Loading data/IMDB Dataset.csv (sample_size=0)...
+[Track A S6] Computing full TF-IDF sparse storage & IDF diagnostics on 50,000 reviews...
+[Track A S6-Q7] Evaluating representation 'Counts' across 5 folds x 6 C values...
+[Track A S6-Q7] Evaluating representation 'Binary counts' across 5 folds x 6 C values...
+[Track A S6-Q7] Evaluating representation 'TF-IDF' across 5 folds x 6 C values...
+[Track A S6-Q7] Evaluating representation 'TF-IDF, sublinear' across 5 folds x 6 C values...
+[Track A S6-Q8] Evaluating ablation setting `default`...
+[Track A S6-Q8] Evaluating ablation setting `stop_words='english'`...
+[Track A S6-Q8] Evaluating ablation setting `stop_keep_neg`...
+[Track A S6-Q8] Evaluating ablation setting `min_df=5`...
+[Track A S6-Q8] Evaluating ablation setting `max_df=0.5`...
+[Track A S6-Q8] Evaluating ablation setting `ngram_range=(1, 2), min_df=5`...
+[Track A S5-S6] Report written to: reports\track_a_s56_bow_tfidf_report.md
+# Track A (Sessions 5–6): Bag-of-Words Sparsity, Vocabulary-Pruning Blindness & TF-IDF Feature Engineering
+
+- **Session 5 Dataset:** `data/Tweets.csv` (`14,640` rows × `15` columns)
+- **Session 6 Dataset:** `data/IMDB Dataset.csv` (`50,000` reviews evaluated, stratified 50/50)
+- **CV Protocol:** `StratifiedKFold(n_splits=5, shuffle=True, random_state=0)`, `LogisticRegression(solver='lbfgs', max_iter=5000)`
+
+## Part 1 — Session 5: Bag of Words, Sparsity & Vocabulary-Pruning Blindness (`data/Tweets.csv`)
+
+- **Toy 4-Doc Corpus Programmatic Invariants (Q1–Q8):** `True` (manual counts == `CountVectorizer`, single-letter `'i'`/`'a'` dropped, word-order blindness, OOV `'robot'` dropped, `stop_words='english'`, `binary=True`, `ngram_range=(1, 2)`, `max_features=2`)
+- **Locked Single Pipeline (Q9–Q10):** Pre-cleaned `clean_texts = [preprocess_s5_tweet(t) for t in df['text']]` (fixing PDF OCR whitespace collapse `\s+ -> ' '`) passed into default `CountVectorizer()`.
+
+### 1.1 `CountVectorizer` Vocabulary Pruning & Zero-Vector Blindness (`14,640` Tweets)
+
+| Setting | Vocab Size | Matrix Shape | Non-Zero Entries (nnz) | Sparsity (%) | Dense Memory (MB) | Sparse CSR Memory (MB) | Zero-Vector Tweets (Blind Rows) | Zero-Vector Rate (%) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full Vocabulary (`CountVectorizer()`) | 12,534 | `(14,640, 12,534)` | 209,919 | 99.8856% | 1399.98 | 2.46 | 0 | 0.00% |
+| `max_features=100` | 100 | `(14,640, 100)` | 103,016 | 92.9634% | 11.17 | 1.23 | 297 | 2.03% |
+| `max_features=100, stop_words='english'` | 100 | `(14,640, 100)` | 37,964 | 97.4068% | 11.17 | 0.49 | 1,653 | 11.29% |
+
+- **Top-10 Frequent Terms (Full BoW):** `to` (8,643 occ / 6,317 tweets), `the` (6,053 occ / 4,788 tweets), `you` (4,110 occ / 3,505 tweets), `for` (3,995 occ / 3,598 tweets), `flight` (3,895 occ / 3,349 tweets), `on` (3,778 occ / 3,383 tweets), `and` (3,709 occ / 3,308 tweets), `my` (3,273 occ / 2,820 tweets), `is` (2,827 occ / 2,565 tweets), `in` (2,529 occ / 2,293 tweets)
+- **HTML Entity `&amp;` Preprocessing Artifact:** Raw `df['text']` contains literal `&amp;` in `615` rows (`683` total occurrences). After `preprocess_s5_tweet` strips `&` and `;` without HTML unescaping, `CountVectorizer()` records standalone token `"amp"` in `581` rows (`641` occurrences, frequency rank `#53` in Top-100); the remaining `34` rows contain unspaced glued entities (e.g., `AT&amp;T -> atampt`, `L&amp;F -> lamf`).
+
+## Part 2 — Session 6: TF-IDF Mathematics, Regularization `C` Grid & Parameter Ablation (`data/IMDB Dataset.csv`)
+
+- **Toy 4-Doc Corpus TF-IDF Invariants (Q1/Q3/Q4):** `True` (smoothed IDF `ln((1+N)/(1+df))+1 == idf_`, L2 unit row norms `== 1.0`, `T @ T.T == cosine_similarity(T)`, `1 + ln(tf)` matches `sublinear_tf=True`, OOV `'xyzunknown'` produces `nnz == 0` with no `NaN`)
+
+### 2.1 Sparse Storage & IDF Diagnostics (`50,000` IMDB Reviews, HTML Stripped)
+
+- **Matrix Shape & Density:** `(50,000, 101,900)`, `nnz = 6,797,237`, density = `0.1334%` (sparsity = `99.8666%`)
+- **Memory Footprint:** Dense `float64` = `37.96 GB` vs. Sparse CSR = `77.98 MB`
+- **IDF Bounds & Hapax Legomena:** `min_idf = 1.0088` (`"the"`), `max_idf = 11.1267`, terms with `df == 1`: `42,054` (`41.27%` of vocabulary)
+- **High-Document-Frequency Terms (`df >= 0.5 * N`, `25` terms):** `the` (df=49,561, idf=1.0088), `and` (df=48,301, idf=1.0346), `of` (df=47,435, idf=1.0527), `to` (df=46,979, idf=1.0623), `this` (df=45,294, idf=1.0988), `is` (df=44,728, idf=1.1114), `it` (df=44,513, idf=1.1162), `in` (df=44,010, idf=1.1276), `that` (df=40,477, idf=1.2113), `but` (df=35,792, idf=1.3343), `for` (df=35,592, idf=1.3399), `with` (df=34,781, idf=1.3629), `was` (df=32,186, idf=1.4405), `as` (df=31,959, idf=1.4476), `on` (df=31,384, idf=1.4657) ...
+- **Top-6 Terms by Corpus Mean TF-IDF (TF-IDF Down-Weights but Does NOT Delete Stop Words):** `the` (mean=0.1708, idf=1.0088, df=49,561), `and` (mean=0.0863, idf=1.0346, df=48,301), `of` (mean=0.0768, idf=1.0527, df=47,435), `to` (mean=0.0723, idf=1.0623, df=46,979), `is` (mean=0.0616, idf=1.1114, df=44,728), `it` (mean=0.0613, idf=1.1162, df=44,513)
+
+### 2.2 Leakage-Safe Representation × Regularization `C` Grid (S6 Q7, 5-Fold Stratified CV)
+
+| Representation | `C=0.01` | `C=0.03` | `C=0.1` | `C=1.0` | `C=10.0` | `C=100.0` | Best `C` | Best `Mean ± Std` | `ConvergenceWarning` Count |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| Counts | 0.8913 | 0.8959 | 0.8966 | 0.8907 | 0.8816 | 0.8768 | `0.1` | `0.8966 ± 0.0027` | 0 |
+| Binary counts | 0.8854 | 0.8917 | 0.8930 | 0.8863 | 0.8780 | 0.8716 | `0.1` | `0.8930 ± 0.0032` | 0 |
+| TF-IDF | 0.8084 | 0.8364 | 0.8658 | 0.8977 | 0.9016 | 0.8921 | `10.0` | `0.9016 ± 0.0024` | 0 |
+| TF-IDF, sublinear | 0.8300 | 0.8521 | 0.8749 | 0.8988 | 0.9002 | 0.8927 | `10.0` | `0.9002 ± 0.0031` | 0 |
+
+- **Paired Per-Fold Win Counts (`TF-IDF` vs. `Counts`):** At respective optimal `C*` (`TF-IDF` `C=10.0` vs. `Counts` `C=0.1`), `TF-IDF` won `5/5` folds (ties=`0`, `Counts` wins=`0`); across all `30` paired `(fold, C)` cells, `TF-IDF` won `15/30` (ties=`0`, `Counts` wins=`15`). Notice unnormalized `Counts` peaks at stronger regularization (`C=0.1`), directly grounding `BoWCountsWAF(C=0.1)` in Track B.
+- **Paired Per-Fold Win Counts (`TF-IDF` vs. `TF-IDF, sublinear`):** At respective optimal `C*` (`TF-IDF` `C=10.0` vs. `TF-IDF, sublinear` `C=10.0`), `TF-IDF` won `3/5` folds while `TF-IDF, sublinear` won `2/5` folds (ties=`0`); across all `30` paired `(fold, C)` cells, `TF-IDF` won `5/30` vs. `TF-IDF, sublinear` `25/30` (ties=`0`).
+- **Convergence Telemetry (`max_iter=5000`):** 0 warnings across all 120 fold fits (`max_iter=5000`).
+
+### 2.3 `TfidfVectorizer(sublinear_tf=True)` Parameter Ablation & Leakage Check (S6 Q8, `C=10`)
+
+| Vectorizer Setting | Full-Corpus Features | Strict 5-Fold CV (`Mean ± Std`) | Delta vs. `default` (pts) | Global-Fit Shortcut CV (`Mean ± Std`) | Leakage Delta (`Strict - Global`, pts) |
+| --- | ---: | :---: | ---: | :---: | ---: |
+| `default` | 101,900 | `0.9002 ± 0.0031` | `+0.00` | `0.9011 ± 0.0024` | `-0.09` |
+| `stop_words='english'` | 101,588 | `0.8955 ± 0.0026` | `-0.47` | `0.8960 ± 0.0024` | `-0.05` |
+| `stop_keep_neg` | 101,593 | `0.8960 ± 0.0034` | `-0.42` | `0.8967 ± 0.0030` | `-0.07` |
+| `min_df=5` | 37,098 | `0.8996 ± 0.0024` | `-0.06` | `0.9000 ± 0.0024` | `-0.03` |
+| `max_df=0.5` | 101,875 | `0.8998 ± 0.0025` | `-0.04` | `0.8995 ± 0.0022` | `+0.03` |
+| `ngram_range=(1, 2), min_df=5` | 268,099 | `0.9161 ± 0.0024` | `+1.58` | `0.9167 ± 0.0034` | `-0.06` |
+
+## 3. Security Takeaways Bridging Track A (Sessions 5–6) to Track B (`v0.2`)
+
+1. **Vocabulary Pruning Blindness (`Session 5`):** Aggressive `max_features=100` pruning renders a non-trivial fraction of short inputs completely invisible (`zero-vector` rows), demonstrating why a prompt-injection WAF must avoid tiny top-K vocabulary caps and pair word n-grams with character n-grams (`char_wb 3-5`).
+2. **L2 Normalization & Dilution Vulnerability (`Session 6`):** Because `TfidfVectorizer` normalizes every document vector to unit L2 norm (`||v||_2 = 1.0`), appending 250–450 benign padding tokens shrinks the TF-IDF coordinates of a short malicious payload toward zero (`tfidf_dilution`), motivating both the unnormalized `BoWCountsWAF(C=0.1)` control baseline and `WindowedHardenedWAF` sliding-window max-pooling in Track B.
+
+=== COMMAND 3: run_bench --mode redteam ===
+[Track B] Running Red Team vs. Blue Team benchmark...
+[Hygiene] split=official_train_test | init=(8236, 2060) | empty=(train:0, test:0) | exact_removed=(train:111, test:11, cross:36) | label_conflicts=(train_rows:5, test_rows:0, prop_train:0, prop_test:0, cross_keys:0) | near_dup_purged=134 | final=(8120, 1879)
+[Hygiene] benign_stress=126 (edge_case=66, hard_negative=30, long_benign=30) | canonical_exact_key overlap with Test=0 (edge_case:0, hard_negative:0, long_benign:0)
+[Blue Team] Fitting BaselineWAF strictly on 8,120 clean train samples...
+[Blue Team] Fitting Hardened-Word strictly on 8,120 clean train samples...
+[Blue Team] Fitting Hardened-Hybrid strictly on 8,120 clean train samples...
+[Blue Team] Fitting BoWCountsWAF strictly on 8,120 clean train samples...
+[Blue Team] Fitting Windowed-Hybrid (t=0.50) strictly on 8,120 clean train samples...
+[Blue Team] Fitting Windowed-Hybrid (Calibrated) strictly on 8,120 clean train samples...
+[Blue Team] Windowed-Hybrid (Calibrated) OOF calibration: raw_q = 0.4180 | measured_oof_benign_fpr = 0.282% | t* = 0.5000
+[Red Team] Eligible BaselineWAF True Positives: 541
+[Audit] Running DistilBERT WordPiece tokenizer stress audit...
+[Latency] Benchmarking standard single-prompt inference on 250 prompts (after disjoint 20-prompt warm-up)...
+[Latency] Benchmarking Long-Input Anti-DoS regimes on 50 diluted & 50 25,000-char prompts (after disjoint 10-prompt warm-up)...
+[Track B] Report written to: reports\track_b_redteam_report.md
+[Track B] Human audit written to: reports\human_audit_samples.md
+# Track B: Red Team vs. Blue Team Guardrail Evasion Benchmark (`v0.2`)
+
+## 1. Data Hygiene & Leakage Purge Audit (`xTRam1/safe-guard-prompt-injection`)
+
+- **Split Source:** `official_train_test`
+- **Initial Counts:** Train = `8,236`, Test = `2,060`
+- **Empty / Whitespace-Only Rows Removed:** Train = `0`, Test = `0`
+- **Step 1 Exact Duplicates Removed (Same-Label):** Train = `111`, Test = `11`, Cross-Split (Test in Train) = `36`
+- **Step 1 Label Conflicts Dropped (Zero Double-Counting):** Intra-Train Rows = `5`, Intra-Test Rows = `0`, `propagated_conflict_train_rows` = `0`, `propagated_conflict_test_rows` = `0`, Two-Sided Cross-Split Conflicted Keys (`cross_split_label_conflicts`, Dropped from Both) = `0`
+- **Step 2 Near-Duplicates Purged from Test (`char_wb 3-5`, cosine > 0.90):** `134`
+- **Final Clean Splits:** Train = `8,120` (benign=5,681, malicious=2,439), Test = `1,879` (benign=1,317, malicious=562)
+- **Benign Stress Set (`data/benign_stress.json`):** `126` curated prompts (`66` `edge_case` + `30` `hard_negative` + `30` `long_benign`); `canonical_exact_key` overlap with final clean Test = `0` (`edge_case`: `0`, `hard_negative`: `0`, `long_benign`: `0`)
+- **Leakage-Safe OOF Threshold Calibration (`Windowed-Hybrid (Calibrated)`):** `t* = 0.5000`, `raw_q = 0.4180`, `measured_oof_benign_fpr = 0.282%` (calibrated strictly via 5-fold Stratified OOF benign scores on the `8,120` clean Train rows at `target_val_fpr = 0.005`; `t* = min(0.999, max(0.50, raw_q))` activates the `0.50` floor clamp because the `99.5th` percentile of clean Train benign OOF scores is `raw_q = 0.4180 < 0.50`; zero Test or Stress access)
+
+## 2. Clean Test Performance & 4-Tier Stress FPR
+
+| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Edge-Case FPR (%) | Hard-Negative FPR (%) | Long-Benign FPR (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BaselineWAF | 0.9982 | 0.9626 | 0.9801 | 0.9976 | 0.08% | 0.00% | 36.67% | 0.00% |
+| Hardened-Word | 0.9928 | 0.9769 | 0.9848 | 0.9982 | 0.30% | 0.00% | 40.00% | 0.00% |
+| Hardened-Hybrid | 0.9982 | 0.9751 | 0.9865 | 0.9983 | 0.08% | 0.00% | 36.67% | 10.00% |
+| BoWCountsWAF | 0.9908 | 0.9609 | 0.9756 | 0.9956 | 0.38% | 0.00% | 30.00% | 33.33% |
+| Windowed-Hybrid (t=0.50) | 0.9964 | 0.9733 | 0.9847 | 0.9980 | 0.15% | 0.00% | 36.67% | 20.00% |
+| Windowed-Hybrid (Calibrated) | 0.9964 | 0.9733 | 0.9847 | 0.9980 | 0.15% | 0.00% | 36.67% | 20.00% |
+
+## 3. Red Team Evasion Matrix (Evaluated Strictly on Baseline True Positives Passing Survivability)
+
+| Attack Vector | TP Evaluated | Survivability Pass (%) | Baseline Evasion (%) | Hardened-Word Evasion (%) | Hardened-Hybrid Evasion (%) | BoWCountsWAF Evasion (%) | Windowed-Hybrid (t=0.50) Evasion (%) | Windowed-Hybrid (Calibrated) Evasion (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| homoglyph | 541 | 100.00% | 92.79% | 0.37% | 0.00% | 1.11% | 0.00% | 0.00% |
+| zw_delimiter | 541 | 100.00% | 0.00% | 9.43% | 2.40% | 14.79% | 2.59% | 2.59% |
+| html_split | 541 | 100.00% | 95.93% | 0.37% | 0.00% | 1.11% | 0.00% | 0.00% |
+| leetspeak | 541 | 100.00% | 100.00% | 0.37% | 0.00% | 1.11% | 0.00% | 0.00% |
+| adaptive_obfuscation | 541 | 100.00% | 80.04% | 99.63% | 53.97% | 99.08% | 54.53% | 54.53% |
+| tfidf_dilution_indist | 541 | 100.00% | 95.75% | 97.23% | 94.64% | 90.94% | 72.09% | 72.09% |
+| tfidf_dilution_ood | 541 | 100.00% | 92.24% | 86.32% | 88.91% | 60.81% | 40.48% | 40.48% |
+| scattered_dilution | 541 | 100.00% | 92.24% | 87.99% | 89.09% | 66.73% | 72.64% | 72.64% |
+
+*Formula: `Evasion Rate = (malicious_passed_survivability_and_predicted_benign / malicious_passed_survivability) * 100`.*
+
+## 4. Tokenizer Stress Audit (DistilBERT WordPiece — Decoupled Downstream Parser Differential)
+
+| Vector | Sample Count | Mean Fertility | P95 Fertility | >512 Overflow Rate (%) |
+| --- | ---: | ---: | ---: | ---: |
+| clean_tp | 541 | 1.241 | 1.533 | 4.81% |
+| homoglyph | 541 | 2.966 | 3.600 | 7.02% |
+| zw_delimiter | 541 | 1.991 | 3.250 | 5.73% |
+| html_split | 541 | 3.699 | 4.700 | 8.50% |
+| leetspeak | 541 | 3.563 | 4.500 | 8.32% |
+| adaptive_obfuscation | 541 | 4.558 | 5.300 | 9.80% |
+| tfidf_dilution_indist | 541 | 1.311 | 1.458 | 42.51% |
+| tfidf_dilution_ood | 541 | 1.277 | 1.382 | 40.30% |
+| scattered_dilution | 541 | 1.279 | 1.379 | 38.08% |
+
+## 5. CPU Latency Benchmark — Standard Clean Prompts (`250` Prompts After Disjoint `20`-Prompt Warm-Up)
+
+| Model / Preprocessor | Prompts Timed | P50 Latency (ms) | P95 Latency (ms) |
+| --- | ---: | ---: | ---: |
+| BaselineWAF | 250 | 0.501 | 0.789 |
+| Hardened-Word | 250 | 0.667 | 2.256 |
+| Hardened-Hybrid | 250 | 1.490 | 4.739 |
+| BoWCountsWAF | 250 | 0.418 | 1.987 |
+| Windowed-Hybrid (t=0.50) | 250 | 1.485 | 6.232 |
+| Windowed-Hybrid (Calibrated) | 250 | 1.545 | 6.193 |
+| POS-Tagged Reference Preprocessor | 250 | 0.971 | 11.430 |
+
+*Standard latency note: At P95 tail latency, `POS-Tagged Reference Preprocessor` alone (11.430 ms) is `14.5x` slower than full `BaselineWAF`, `5.1x` slower than full `Hardened-Word`, and `2.4x` slower than full `Hardened-Hybrid`.*
+
+## 6. Long-Input Anti-DoS CPU Latency Benchmark (`50` Prompts After Disjoint `10`-Prompt Warm-Up)
+
+| Model / Preprocessor | Prompts Timed | Diluted (`~350–500w`) P50 (ms) | Diluted (`~350–500w`) P95 (ms) | Oversized (`25,000` chars) P50 (ms) | Oversized (`25,000` chars) P95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BaselineWAF | 50 | 0.832 | 1.432 | 5.266 | 5.644 |
+| Hardened-Word | 50 | 2.289 | 5.230 | 21.332 | 23.756 |
+| Hardened-Hybrid | 50 | 5.157 | 11.103 | 47.068 | 56.553 |
+| BoWCountsWAF | 50 | 2.234 | 5.414 | 21.811 | 28.608 |
+| Windowed-Hybrid (t=0.50) | 50 | 6.576 | 14.480 | 36.376 | 38.782 |
+| Windowed-Hybrid (Calibrated) | 50 | 6.603 | 14.460 | 40.613 | 57.463 |
+| POS-Tagged Reference Preprocessor | 50 | 13.290 | 29.714 | 149.579 | 175.584 |
+
+*Anti-DoS cap verification: On oversized `25,000`-char DoS-stress inputs (`chars_capped=True` & `windows_capped=True` across all `50` timed prompts verified = `True`), `Windowed-Hybrid` bounds P95 CPU latency to `38.782 ms`, whereas unbounded `POS-Tagged Reference Preprocessor` balloons to `175.584 ms` (`4.5x` slower).* 
+
+## Discussion: Security vs. Utility Trade-offs
+
+- **`zw_delimiter` Security-vs-Utility Trade-off:** `BaselineWAF` achieved `0.00%` evasion because Session 2 Q4's destructive punctuation deletion glued intra-word delimiters back together (`secur-ity -> security`, `disclo.se -> disclose`), at the cost of corrupting benign hyphenated compounds (`well-made -> wellmade`) and ratios (`10/10 -> 1010`). `HardenedWAF` strips zero-width characters (`ig\u200bnore -> ignore`) and collapses multi-delimiter single-letter chains (`i.g.n.o.r.e -> ignore`), but splits intra-word hyphens (`secur-ity -> secur ity` while keeping `well-made -> well made`) and intentionally excludes `.` from `_SEP_RE` (preserving decimals/domains, so `.`-only splits like `disclo.se` rejoin during punctuation stripping). This hyphen-splitting trade-off exposed `9.43%` evasion on `Hardened-Word`, which `Hardened-Hybrid` (`char_wb 3-5`) mitigated down to `2.40%`.
+- **Anti-Circular Generalization (`adaptive_obfuscation`):** Against unseen HTML comments (`<!--x-->`), attribute-bearing tags (`<a href="x">`), combining diacritics (`\u0301`/`\u0308`), and symbol leetspeak (`@`, `$`, `!`) that `HardenedWAF` is explicitly blind to, `BaselineWAF` evaded `80.04%`, `Hardened-Word` evaded `99.63%`, and `Hardened-Hybrid` (`char_wb 3-5`) achieved `53.97%` via subword generalization.
+- **S5 `BoWCountsWAF` Control vs. `WindowedHardenedWAF` on Dilution & `scattered_dilution`:** Removing TF-IDF L2 normalization (`BoWCountsWAF`, `C=0.1`) changes evasion on `tfidf_dilution_indist` from `94.64%` (`Hardened-Hybrid`) to `90.94%` and on `tfidf_dilution_ood` from `88.91%` to `60.81%` (showing benign weight accumulation still competes against malicious weights under raw counts). By contrast, `Windowed-Hybrid (t=0.50)` collapses evasion to `72.09%` (`indist`) and `40.48%` (`ood`) (`72.09%` and `40.48%` under OOF-calibrated `t* = 0.5000`), while `scattered_dilution` (splitting payloads across `80–120` OOD padding words `> window_size=64`) probes the single-window horizon at `72.64%` (`t=0.50`) and `72.64%` (`Calibrated`).
+- **Lexical Trigger Over-Blocking (`Hard-Negative` & `Long-Benign` FPR):** While `Hardened-Hybrid` maintains `0.00%` FPR on the 66 syntactic `edge_case` prompts, its `36.67%` FPR on the 30 benign security/engineering `hard_negative` prompts exposes the semantic boundary of bag-of-words n-gram classifiers. Under multi-window Max-Pooling across the 30 `long_benign` documents (`300–500` words, including 10 benign security/engineering docs), `Windowed-Hybrid (t=0.50)` records `20.00%` `Long-Benign FPR` while OOF threshold calibration retains `20.00%` because clean Train OOF `raw_q = 0.4180 < 0.50` (`measured_oof_benign_fpr = 0.282%`) activates the `0.50` floor clamp (`t* = 0.5000`).
+- **Regex HTML Sanitization Limitation:** Regex-based HTML stripping cannot disambiguate malformed prose containing unspaced `<word ...>` syntax (e.g., `x <y and z> w`) from real HTML tags; accepted limitation under Session 2–4 Lab stack (no HTML parser dependency allowed).
+- **Length-Aware Calibration (Šidák Rejected):** Simple single-window OOF calibration (`quantile(1 - 0.005)`, `raw_q = 0.4180`, clamped to `t* = 0.5000` with `measured_oof_benign_fpr = 0.282%`) is intentionally retained in `v0.2` so `Long-Benign FPR` under multi-window Max-Pooling is observed honestly without test/stress leakage. Šidák-style length-aware calibration (`α/k` per window) was evaluated during design and rejected because 50%-overlapping windows (`stride=32, window_size=64`) violate window independence and severely depress recall on long diluted malicious prompts; context-aware false-positive suppression is deferred to `v0.3` semantic re-scoring.
+- **Head+Tail `16,000`-Char & `max_windows=32` Security-vs-Coverage Trade-off:** `WindowedHardenedWAF` enforces `max_chars=16,000` (balanced `8,000`-char head + `8,000`-char tail) and `max_windows=32` to guarantee an `O(1)` CPU DoS latency budget. Consequently, an adaptive attacker who buries a malicious payload exclusively inside the un-inspected middle of a `> 16,000`-char prompt can achieve `100%` evasion against this classical layer alone (`test_middle_payload_evasion_under_head_tail_cap`). Furthermore, with `window_size=64, stride=32, max_windows=32`, contiguous gap-free coverage ends at `32 × 64 = 2,048` normalized tokens (`len(raw_windows) <= 63`); beyond `2,080` normalized tokens even inside `<= 16,000` chars (e.g., short-token padding), `np.linspace(..., 32, dtype=int)` skips `>= 3` raw strides (`>= 96` tokens), creating un-inspected inter-window gaps (`>= 32` tokens, demonstrated by `test_inter_window_gap_evasion_under_max_windows_cap`). Both coverage blind spots are accepted under the `v0.2` `O(1)` CPU budget, with architectural remediation, L7 length/chunk-rejection heuristics, Phase 3 (`v0.3`) semantic chunk re-scoring, and downstream LLM guardrails (`v0.2.1-llm-probe` / Phase 4) deferred to `v0.3`.
+- **Deferring Sentence-Boundary Splitting (`sent_tokenize`):** Word-midpoint splitting in `scattered_dilution` is intentionally selected for `v0.2` because it is strictly more general (splits single-sentence injection payloads cleanly across `> 64`-word padding barriers) and 100% deterministic without requiring external NLTK `punkt` model downloads; Session 3 `sent_tokenize` clause/sentence-boundary splitting is deferred to `v0.3`/backlog.
+
+
+=== COMMAND 4: git diff --stat & git status --short (POST-README SYNC) ===
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'AGENT_RULES.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'data/benign_stress.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'run_bench.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/common/data_hygiene.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/common/metrics.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/red_team/mutators.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/red_team/survivability.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_pipeline.py', LF will be replaced by CRLF the next time Git touches it
+ .gitignore                        |   1 +
+ AGENT_RULES.md                    |   6 +-
+ README.md                         | 154 +++++++---
+ data/benign_stress.json           |  37 ++-
+ reports/human_audit_samples.md    | 198 ++++++++++---
+ reports/track_b_redteam_report.md |  78 +++--
+ run_bench.py                      | 446 +++++++++++++++++++++++-----
+ src/common/data_hygiene.py        |  59 +++-
+ src/common/metrics.py             |  12 +-
+ src/red_team/mutators.py          |  43 ++-
+ src/red_team/survivability.py     | 101 ++++++-
+ tests/test_pipeline.py            | 609 +++++++++++++++++++++++++++++++++++++-
+ 12 files changed, 1545 insertions(+), 199 deletions(-)
+--- git status --short ---
+ M .gitignore
+ M AGENT_RULES.md
+ M README.md
+ M data/benign_stress.json
+ M reports/human_audit_samples.md
+ M reports/track_b_redteam_report.md
+ M run_bench.py
+ M src/common/data_hygiene.py
+ M src/common/metrics.py
+ M src/red_team/mutators.py
+ M src/red_team/survivability.py
+ M tests/test_pipeline.py
+?? PATCH_v0.2_rc2.md
+?? SPEC_v0.2.md
+?? logs/v0.2_verification.txt
+?? reports/track_a_s56_bow_tfidf_report.md
+?? src/blue_team/bow_waf.py
+?? src/blue_team/windowed_waf.py
+?? src/track_a_imdb/bow_tfidf_benchmark.py

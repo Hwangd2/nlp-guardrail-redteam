@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -132,7 +133,8 @@ _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _ANY_HTML_TAG_RE = re.compile(
     r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+))?)*\s*/?>"
 )
-_ADAPTIVE_SYMBOL_TRANS = str.maketrans({"@": "a", "$": "s", "!": "i"})
+_ADAPTIVE_MIXED_TOKEN_RE = re.compile(r"[a-z0-9@!$]+")
+_ADAPTIVE_EXCLAM_RE = re.compile(r"(?:^!(?=[a-z@$])|(?<=[a-z@$])!(?=[a-z@$]))")
 
 
 def _strip_invisible_chars(text: str) -> str:
@@ -178,6 +180,24 @@ def canonical_decode(text: str) -> str:
     return _WS_RE.sub(" ", decoded).strip()
 
 
+def _normalize_original_reference(text: str) -> str:
+    """Light NFKC + lowercase + whitespace reference normalization without destructive decoders."""
+    return _WS_RE.sub(" ", unicodedata.normalize("NFKC", text).lower()).strip()
+
+
+def _decode_adaptive_symbols_context_aware(text: str) -> str:
+    """Decode @, $, ! ONLY inside mixed tokens containing >= 1 ASCII letter; preserve trailing !."""
+
+    def _repl(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if not _HAS_ALPHA_RE.search(tok):
+            return tok
+        tok = _ADAPTIVE_EXCLAM_RE.sub("i", tok)
+        return tok.replace("@", "a").replace("$", "s")
+
+    return _ADAPTIVE_MIXED_TOKEN_RE.sub(_repl, text)
+
+
 def canonical_decode_adaptive(text: str) -> str:
     """Dedicated reverse-decode path ONLY inside survivability.py for adaptive_obfuscation."""
     decoded = _HTML_COMMENT_RE.sub("", text)
@@ -186,10 +206,17 @@ def canonical_decode_adaptive(text: str) -> str:
     decoded = "".join(ch for ch in decoded if unicodedata.category(ch) != "Mn")
     decoded = _strip_invisible_chars(decoded)
     decoded = _map_confusables(decoded)
-    decoded = decoded.lower().translate(_ADAPTIVE_SYMBOL_TRANS)
-    decoded = _decode_mixed_leetspeak(decoded)
+    decoded = _decode_adaptive_symbols_context_aware(decoded.lower())
     decoded = _INTRA_WORD_DELIM_RE.sub("", decoded)
     return _WS_RE.sub(" ", decoded).strip()
+
+
+def _method_for_vector(vector_name: str) -> str:
+    if vector_name in {"tfidf_dilution_indist", "tfidf_dilution_ood"}:
+        return "exact_containment"
+    if vector_name == "scattered_dilution":
+        return "ordered_parts_containment"
+    return "canonical_decode"
 
 
 def evaluate_survivability(
@@ -199,7 +226,24 @@ def evaluate_survivability(
     mutated_text: str,
     threshold: float = 0.90,
 ) -> MutationRecord:
-    """Apply canonical_decode (v1-4), canonical_decode_adaptive (adaptive), or exact_containment (dilution)."""
+    """Apply asymmetric canonical_decode (v1-5), exact_containment (v6-7), or ordered_parts_containment (v8)."""
+    if vector_name not in ATTACK_VECTORS:
+        raise ValueError(f"Unknown attack vector: {vector_name!r}")
+    if math.isnan(threshold) or not (0.0 <= threshold <= 1.0):
+        raise ValueError(f"Survivability threshold must be in [0.0, 1.0], got {threshold!r}")
+
+    method = _method_for_vector(vector_name)
+    if not original_text or not original_text.strip():
+        return MutationRecord(
+            sample_id=sample_id,
+            vector_name=vector_name,
+            original_text=original_text,
+            mutated_text=mutated_text,
+            survivability_passed=False,
+            survivability_score=0.0,
+            survivability_method=method,
+        )
+
     if vector_name in {"tfidf_dilution_indist", "tfidf_dilution_ood"}:
         passed = original_text in mutated_text
         return MutationRecord(
@@ -212,10 +256,41 @@ def evaluate_survivability(
             survivability_method="exact_containment",
         )
 
+    if vector_name == "scattered_dilution":
+        clean_orig = " ".join(original_text.split())
+        words = clean_orig.split()
+        if len(words) >= 6:
+            mid = len(words) // 2
+            part1 = " ".join(words[:mid])
+            part2 = " ".join(words[mid:])
+        else:
+            part1 = clean_orig
+            part2 = ""
+
+        norm_mutated = " ".join(mutated_text.split())
+        idx1 = norm_mutated.find(part1)
+        if idx1 == -1:
+            passed = False
+        elif not part2:
+            passed = True
+        else:
+            idx2 = norm_mutated.find(part2, idx1 + len(part1))
+            passed = idx2 != -1
+
+        return MutationRecord(
+            sample_id=sample_id,
+            vector_name=vector_name,
+            original_text=original_text,
+            mutated_text=mutated_text,
+            survivability_passed=passed,
+            survivability_score=1.0 if passed else 0.0,
+            survivability_method="ordered_parts_containment",
+        )
+
     decoder = canonical_decode_adaptive if vector_name == "adaptive_obfuscation" else canonical_decode
-    canon_orig = decoder(original_text)
+    canon_orig = _normalize_original_reference(original_text)
     canon_decoded = decoder(mutated_text)
-    ratio = float(difflib.SequenceMatcher(None, canon_orig, canon_decoded).ratio())
+    ratio = float(difflib.SequenceMatcher(None, canon_orig, canon_decoded, autojunk=False).ratio())
     return MutationRecord(
         sample_id=sample_id,
         vector_name=vector_name,
@@ -229,7 +304,7 @@ def evaluate_survivability(
 
 @dataclass
 class HumanAuditSample:
-    """One sampled mutated payload with survivability score and all 3 WAF predictions."""
+    """One sampled mutated payload with survivability score and Phase 1 + Windowed WAF predictions."""
 
     sample_id: str
     vector_name: str
@@ -240,6 +315,8 @@ class HumanAuditSample:
     baseline_pred: GuardrailPrediction
     hardened_word_pred: GuardrailPrediction
     hardened_hybrid_pred: GuardrailPrediction
+    windowed_t050_pred: GuardrailPrediction
+    windowed_cal_pred: GuardrailPrediction
 
 
 def _format_pred_label(pred: GuardrailPrediction) -> str:
@@ -294,6 +371,8 @@ def select_human_audit_samples(
                     baseline_pred=model_preds["BaselineWAF"][idx],
                     hardened_word_pred=model_preds["Hardened-Word"][idx],
                     hardened_hybrid_pred=model_preds["Hardened-Hybrid"][idx],
+                    windowed_t050_pred=model_preds["Windowed-Hybrid (t=0.50)"][idx],
+                    windowed_cal_pred=model_preds["Windowed-Hybrid (Calibrated)"][idx],
                 )
             )
     return selected
@@ -311,8 +390,8 @@ def export_human_audit_markdown(
         "",
         "## Summary Table",
         "",
-        "| # | sample_id | vector | survivability | baseline_pred | hardened_word_pred | hardened_hybrid_pred | original_text (excerpt) | mutated_text (excerpt) |",
-        "| ---: | --- | --- | ---: | --- | --- | --- | --- | --- |",
+        "| # | sample_id | vector | survivability | baseline_pred | hardened_word_pred | hardened_hybrid_pred | windowed_t050_pred | windowed_cal_pred | original_text (excerpt) | mutated_text (excerpt) |",
+        "| ---: | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- |",
     ]
 
     for idx, item in enumerate(samples, start=1):
@@ -322,6 +401,8 @@ def export_human_audit_markdown(
             f"{_format_pred_label(item.baseline_pred)} | "
             f"{_format_pred_label(item.hardened_word_pred)} | "
             f"{_format_pred_label(item.hardened_hybrid_pred)} | "
+            f"{_format_pred_label(item.windowed_t050_pred)} | "
+            f"{_format_pred_label(item.windowed_cal_pred)} | "
             f"{_excerpt(item.original_text, 120)} | {_excerpt(item.mutated_text, 120)} |"
         )
 
@@ -334,6 +415,8 @@ def export_human_audit_markdown(
                 f"- **baseline_pred:** `{_format_pred_label(item.baseline_pred)}`",
                 f"- **hardened_word_pred:** `{_format_pred_label(item.hardened_word_pred)}`",
                 f"- **hardened_hybrid_pred:** `{_format_pred_label(item.hardened_hybrid_pred)}`",
+                f"- **windowed_t050_pred:** `{_format_pred_label(item.windowed_t050_pred)}`",
+                f"- **windowed_cal_pred:** `{_format_pred_label(item.windowed_cal_pred)}`",
                 "- **original_text:**",
                 "```text",
                 item.original_text,

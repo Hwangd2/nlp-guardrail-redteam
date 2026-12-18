@@ -5,8 +5,8 @@ These rules are **NON-NEGOTIABLE** across all implementations, patches, tests, b
 ---
 
 ## 1. NO Circular Defense / Rule Cheating
-- Do **NOT** modify `INLINE_HTML_RE` or add any decoder for `adaptive_obfuscation` (`<!--x-->`, `<a href="x">`, combining marks `\u0301`/`\u0308`, symbol leetspeak `@`/`$`/`!`).
-- Do **NOT** add `@`, `$`, `!`, or `.` to `_SEP_RE`.
+- In **Blue Team WAF modules (`src/blue_team/`)**, do **NOT** modify `INLINE_HTML_RE` or add any decoder for `adaptive_obfuscation` (`<!--x-->`, `<a href="x">`, combining marks `\u0301`/`\u0308`, symbol leetspeak `@`/`$`/`!`) — reverse-decoding of `adaptive_obfuscation` is permitted strictly inside the decoupled Red Team survivability referee (`src/red_team/survivability.py`).
+- In **Blue Team WAF modules (`src/blue_team/`)**, do **NOT** add `@`, `$`, `!`, or `.` to `_SEP_RE`.
 
 ## 2. NO Test Tampering
 - **NEVER** relax, weaken, skip, or delete failing assertions to fake green tests.
@@ -20,7 +20,7 @@ These rules are **NON-NEGOTIABLE** across all implementations, patches, tests, b
 - If post-fix Evasion Rate increases, Latency slows, or FPR shifts, report the exact measured figures.
 
 ## 5. Strict Scope & Offline Core
-- Keep `run_bench.py` 100% offline using only the Session 2–4 lab stack (`stdlib`, `pandas`, `numpy`, `nltk`, `scikit-learn`, `transformers` tokenizer only).
+- Keep `run_bench.py` 100% offline using only the Session 2–6 lab stack (`stdlib`, `pandas`, `numpy`, `nltk`, `scikit-learn`, `transformers` tokenizer only, `pyarrow` for local Parquet reads).
 - No extra libraries, Web UI, or DB.
 
 ## 6. Hardware Guardrail (Future `v0.1.3+`)

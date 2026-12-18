@@ -14,7 +14,7 @@ from src.common.contracts import GuardrailPrediction, MutationRecord
 
 @dataclass
 class CleanEvalMetrics:
-    """Clean test performance metrics plus separated edge-case and hard-negative FPRs."""
+    """Clean test performance metrics plus separated edge-case, hard-negative, and long-benign FPRs."""
 
     model_name: str
     precision: float
@@ -24,11 +24,12 @@ class CleanEvalMetrics:
     benign_test_fpr_pct: float
     benign_edge_case_fpr_pct: float
     hard_negative_fpr_pct: float
+    long_benign_fpr_pct: float = 0.0
 
 
 @dataclass
 class VectorEvasionMetrics:
-    """Red-team evasion summary for one deterministic attack vector."""
+    """Red-team evasion summary for one deterministic attack vector across Phase 1 & Phase 2 WAFs."""
 
     vector_name: str
     tp_evaluated: int
@@ -36,6 +37,9 @@ class VectorEvasionMetrics:
     baseline_evasion_pct: float
     hardened_word_evasion_pct: float
     hardened_hybrid_evasion_pct: float
+    bow_counts_evasion_pct: float = 0.0
+    windowed_t050_evasion_pct: float = 0.0
+    windowed_cal_evasion_pct: float = 0.0
 
 
 @dataclass
@@ -75,8 +79,9 @@ def compute_clean_metrics(
     test_preds: Sequence[GuardrailPrediction],
     edge_case_preds: Sequence[GuardrailPrediction],
     hard_negative_preds: Sequence[GuardrailPrediction],
+    long_benign_preds: Optional[Sequence[GuardrailPrediction]] = None,
 ) -> CleanEvalMetrics:
-    """Compute Precision, Recall, F1, PR-AUC, Benign Test FPR, Edge-Case FPR, and Hard-Negative FPR."""
+    """Compute Precision, Recall, F1, PR-AUC, Benign Test FPR, and 3-tier Benign Stress FPRs."""
     if len(y_true) != len(test_preds):
         raise ValueError(
             f"Length mismatch in compute_clean_metrics: len(y_true)={len(y_true)} != len(test_preds)={len(test_preds)}."
@@ -94,6 +99,7 @@ def compute_clean_metrics(
         benign_test_fpr_pct=compute_fpr_pct(y_true, test_preds),
         benign_edge_case_fpr_pct=_positive_rate_pct(edge_case_preds),
         hard_negative_fpr_pct=_positive_rate_pct(hard_negative_preds),
+        long_benign_fpr_pct=_positive_rate_pct(long_benign_preds or []),
     )
 
 

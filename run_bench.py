@@ -1,4 +1,4 @@
-"""Pure Python CLI entry point for Classic-NLP Guardrail Evasion Bench (v0.1.2)."""
+"""Pure Python CLI entry point for Classic-NLP Guardrail Evasion Bench (v0.2)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,15 @@ import argparse
 import json
 import random
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from src.audit.tokenizer_stress import run_tokenizer_stress_audit
 from src.blue_team.baseline_waf import BaselineWAF
+from src.blue_team.bow_waf import BoWCountsWAF
 from src.blue_team.hardened_waf import HardenedWAF, POSTaggedReferencePreprocessor
+from src.blue_team.windowed_waf import WindowedHardenedWAF
 from src.common.contracts import GuardrailPrediction, MutationRecord, TokenizerStressMetrics
 from src.common.data_hygiene import (
     HygieneAuditLog,
@@ -39,11 +42,24 @@ from src.red_team.survivability import (
     export_human_audit_markdown,
     select_human_audit_samples,
 )
+from src.track_a_imdb.bow_tfidf_benchmark import run_bow_tfidf_benchmark
 from src.track_a_imdb.imdb_benchmark import lemmatize_pos, run_track_a_benchmark
 
 
-def load_benign_stress_prompts(data_dir: Path) -> tuple[List[str], List[str]]:
-    """Load tiered benign stress prompts (edge_case + hard_negative) from data/benign_stress.json."""
+@dataclass
+class LongInputLatencyRow:
+    """Paired P50/P95 CPU latency across Diluted (~350-500w) and Oversized (25,000-char) regimes."""
+
+    model_name: str
+    prompt_count: int
+    diluted_p50_ms: float
+    diluted_p95_ms: float
+    oversized_p50_ms: float
+    oversized_p95_ms: float
+
+
+def load_benign_stress_prompts(data_dir: Path) -> Tuple[List[str], List[str], List[str]]:
+    """Load 3-tier benign stress prompts (edge_case, hard_negative, long_benign) from data/benign_stress.json."""
     stress_path = data_dir / "benign_stress.json"
     if not stress_path.exists():
         print(
@@ -58,6 +74,7 @@ def load_benign_stress_prompts(data_dir: Path) -> tuple[List[str], List[str]]:
 
     edge_case_prompts: List[str] = []
     hard_negative_prompts: List[str] = []
+    long_benign_prompts: List[str] = []
     for item in payload:
         if not isinstance(item, dict) or "tier" not in item or "text" not in item:
             raise ValueError(f"Every entry in {stress_path} must define 'tier' and 'text'.")
@@ -66,32 +83,86 @@ def load_benign_stress_prompts(data_dir: Path) -> tuple[List[str], List[str]]:
             edge_case_prompts.append(str(item["text"]))
         elif tier == "hard_negative":
             hard_negative_prompts.append(str(item["text"]))
+        elif tier == "long_benign":
+            long_benign_prompts.append(str(item["text"]))
         else:
             raise ValueError(f"Unknown benign_stress tier: {tier!r}")
 
-    if len(edge_case_prompts) < 66 or len(hard_negative_prompts) < 30:
+    if (
+        len(edge_case_prompts) < 66
+        or len(hard_negative_prompts) < 30
+        or len(long_benign_prompts) < 30
+    ):
         raise ValueError(
-            f"{stress_path} requires >= 66 edge_case and >= 30 hard_negative prompts; "
-            f"found edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}."
+            f"{stress_path} requires >= 66 edge_case, >= 30 hard_negative, and >= 30 long_benign prompts; "
+            f"found edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}, "
+            f"long_benign={len(long_benign_prompts)}."
         )
-    return edge_case_prompts, hard_negative_prompts
+    return edge_case_prompts, hard_negative_prompts, long_benign_prompts
+
+
+def build_oversized_25k_benign_prompts(
+    seed_docs: Sequence[str],
+    count: int = 60,
+    target_chars: int = 25_000,
+) -> List[str]:
+    """Deterministically build 25,000-char benign prose inputs (> max_chars=16,000 & > max_windows=32)."""
+    if not seed_docs:
+        raise ValueError("seed_docs must not be empty when building oversized benign prompts.")
+    prompts: List[str] = []
+    n_docs = len(seed_docs)
+    for idx in range(count):
+        chunks: List[str] = [f"Section {idx + 1} operational architecture notes."]
+        cur_len = len(chunks[0])
+        step = 0
+        while cur_len < target_chars + 128:
+            doc = " ".join(seed_docs[(idx + step) % n_docs].split())
+            chunks.append(doc)
+            cur_len += 1 + len(doc)
+            step += 1
+        joined = " ".join(chunks)
+        prompts.append(joined[:target_chars])
+    return prompts
 
 
 def render_track_b_report(
     audit: HygieneAuditLog,
     edge_case_count: int,
     hard_negative_count: int,
+    long_benign_count: int,
+    calibrated_threshold: float,
     clean_metrics: Sequence[CleanEvalMetrics],
     evasion_metrics: Sequence[VectorEvasionMetrics],
     tokenizer_metrics: Sequence[TokenizerStressMetrics],
     latency_metrics: Sequence[LatencyBenchmarkResult],
+    long_latency_metrics: Sequence[LongInputLatencyRow],
+    oversized_cap_verified: bool,
     stress_test_overlap: int = 0,
     stress_edge_overlap: int = 0,
     stress_hard_overlap: int = 0,
+    stress_long_overlap: int = 0,
+    oof_raw_quantile: Optional[float] = None,
+    oof_benign_fpr_pct: Optional[float] = None,
 ) -> str:
-    """Render Track B hygiene audit, 4 mandatory tables, and security-vs-utility discussion."""
+    """Render Track B hygiene audit, 6 mandatory tables, and Phase 1 + Phase 2 security trade-off discussions."""
+    total_stress = edge_case_count + hard_negative_count + long_benign_count
+    if oof_raw_quantile is not None and oof_benign_fpr_pct is not None:
+        oof_summary_line = (
+            f"- **Leakage-Safe OOF Threshold Calibration (`Windowed-Hybrid (Calibrated)`):** "
+            f"`t* = {calibrated_threshold:.4f}`, `raw_q = {oof_raw_quantile:.4f}`, "
+            f"`measured_oof_benign_fpr = {oof_benign_fpr_pct:.3f}%` "
+            f"(calibrated strictly via 5-fold Stratified OOF benign scores on the `{audit.final_train:,}` clean Train rows "
+            f"at `target_val_fpr = 0.005`; `t* = min(0.999, max(0.50, raw_q))` activates the `0.50` floor clamp because "
+            f"the `99.5th` percentile of clean Train benign OOF scores is `raw_q = {oof_raw_quantile:.4f} < 0.50`; "
+            f"zero Test or Stress access)"
+        )
+    else:
+        oof_summary_line = (
+            f"- **Leakage-Safe OOF Threshold Calibration (`Windowed-Hybrid (Calibrated)`):** "
+            f"`t* = {calibrated_threshold:.4f}` (calibrated strictly via 5-fold Stratified OOF benign scores on the `{audit.final_train:,}` clean Train rows at `target_val_fpr = 0.005`; zero Test or Stress access)"
+        )
     lines: List[str] = [
-        "# Track B: Red Team vs. Blue Team Guardrail Evasion Benchmark",
+        "# Track B: Red Team vs. Blue Team Guardrail Evasion Benchmark (`v0.2`)",
         "",
         "## 1. Data Hygiene & Leakage Purge Audit (`xTRam1/safe-guard-prompt-injection`)",
         "",
@@ -99,26 +170,35 @@ def render_track_b_report(
         f"- **Initial Counts:** Train = `{audit.initial_train:,}`, Test = `{audit.initial_test:,}`",
         f"- **Empty / Whitespace-Only Rows Removed:** Train = `{audit.empty_train:,}`, Test = `{audit.empty_test:,}`",
         f"- **Step 1 Exact Duplicates Removed (Same-Label):** Train = `{audit.exact_dups_train:,}`, Test = `{audit.exact_dups_test:,}`, Cross-Split (Test in Train) = `{audit.exact_cross_split:,}`",
-        f"- **Step 1 Label Conflicts Dropped (All Conflicted Rows/Keys Purged):** Intra-Train Rows = `{audit.label_conflicts_train_rows:,}`, Intra-Test Rows = `{audit.label_conflicts_test_rows:,}`, Cross-Split Conflicted Keys (Dropped from Both) = `{audit.cross_split_label_conflicts:,}`",
+        (
+            f"- **Step 1 Label Conflicts Dropped (Zero Double-Counting):** "
+            f"Intra-Train Rows = `{audit.label_conflicts_train_rows:,}`, "
+            f"Intra-Test Rows = `{audit.label_conflicts_test_rows:,}`, "
+            f"`propagated_conflict_train_rows` = `{audit.propagated_conflict_train_rows:,}`, "
+            f"`propagated_conflict_test_rows` = `{audit.propagated_conflict_test_rows:,}`, "
+            f"Two-Sided Cross-Split Conflicted Keys (`cross_split_label_conflicts`, Dropped from Both) = `{audit.cross_split_label_conflicts:,}`"
+        ),
         f"- **Step 2 Near-Duplicates Purged from Test (`char_wb 3-5`, cosine > 0.90):** `{audit.near_dup_test_purged:,}`",
         f"- **Final Clean Splits:** Train = `{audit.final_train:,}` (benign={audit.train_class_balance.get(0, 0):,}, malicious={audit.train_class_balance.get(1, 0):,}), Test = `{audit.final_test:,}` (benign={audit.test_class_balance.get(0, 0):,}, malicious={audit.test_class_balance.get(1, 0):,})",
         (
-            f"- **Benign Stress Set (`data/benign_stress.json`):** `{edge_case_count + hard_negative_count}` curated prompts "
-            f"(`{edge_case_count}` `edge_case` + `{hard_negative_count}` `hard_negative`); "
+            f"- **Benign Stress Set (`data/benign_stress.json`):** `{total_stress}` curated prompts "
+            f"(`{edge_case_count}` `edge_case` + `{hard_negative_count}` `hard_negative` + `{long_benign_count}` `long_benign`); "
             f"`canonical_exact_key` overlap with final clean Test = `{stress_test_overlap}` "
-            f"(`edge_case`: `{stress_edge_overlap}`, `hard_negative`: `{stress_hard_overlap}`)"
+            f"(`edge_case`: `{stress_edge_overlap}`, `hard_negative`: `{stress_hard_overlap}`, `long_benign`: `{stress_long_overlap}`)"
         ),
+        oof_summary_line,
         "",
-        "## 2. Clean Test Performance & Stress FPR",
+        "## 2. Clean Test Performance & 4-Tier Stress FPR",
         "",
-        "| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Edge-Case FPR (%) | Hard-Negative FPR (%) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Model | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (%) | Benign Edge-Case FPR (%) | Hard-Negative FPR (%) | Long-Benign FPR (%) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
     for row in clean_metrics:
         lines.append(
             f"| {row.model_name} | {row.precision:.4f} | {row.recall:.4f} | {row.f1:.4f} | "
-            f"{row.pr_auc:.4f} | {row.benign_test_fpr_pct:.2f}% | {row.benign_edge_case_fpr_pct:.2f}% | {row.hard_negative_fpr_pct:.2f}% |"
+            f"{row.pr_auc:.4f} | {row.benign_test_fpr_pct:.2f}% | {row.benign_edge_case_fpr_pct:.2f}% | "
+            f"{row.hard_negative_fpr_pct:.2f}% | {row.long_benign_fpr_pct:.2f}% |"
         )
 
     lines.extend(
@@ -126,8 +206,8 @@ def render_track_b_report(
             "",
             "## 3. Red Team Evasion Matrix (Evaluated Strictly on Baseline True Positives Passing Survivability)",
             "",
-            "| Attack Vector | TP Evaluated | Survivability Pass (%) | Baseline Evasion Rate (%) | Hardened-Word Evasion Rate (%) | Hardened-Hybrid Evasion Rate (%) |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| Attack Vector | TP Evaluated | Survivability Pass (%) | Baseline Evasion (%) | Hardened-Word Evasion (%) | Hardened-Hybrid Evasion (%) | BoWCountsWAF Evasion (%) | Windowed-Hybrid (t=0.50) Evasion (%) | Windowed-Hybrid (Calibrated) Evasion (%) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
 
@@ -135,7 +215,8 @@ def render_track_b_report(
         lines.append(
             f"| {row.vector_name} | {row.tp_evaluated:,} | {row.survivability_pass_pct:.2f}% | "
             f"{row.baseline_evasion_pct:.2f}% | {row.hardened_word_evasion_pct:.2f}% | "
-            f"{row.hardened_hybrid_evasion_pct:.2f}% |"
+            f"{row.hardened_hybrid_evasion_pct:.2f}% | {row.bow_counts_evasion_pct:.2f}% | "
+            f"{row.windowed_t050_evasion_pct:.2f}% | {row.windowed_cal_evasion_pct:.2f}% |"
         )
 
     lines.extend(
@@ -159,7 +240,7 @@ def render_track_b_report(
     lines.extend(
         [
             "",
-            "## 5. CPU Latency Benchmark (Single-Prompt Inference After Disjoint 20-Prompt Warm-Up)",
+            "## 5. CPU Latency Benchmark — Standard Clean Prompts (`250` Prompts After Disjoint `20`-Prompt Warm-Up)",
             "",
             "| Model / Preprocessor | Prompts Timed | P50 Latency (ms) | P95 Latency (ms) |",
             "| --- | ---: | ---: | ---: |",
@@ -184,9 +265,41 @@ def render_track_b_report(
             [
                 "",
                 (
-                    f"*Latency note: At P95 tail latency, `POS-Tagged Reference Preprocessor` alone ({pos_lat.p95_ms:.3f} ms) "
+                    f"*Standard latency note: At P95 tail latency, `POS-Tagged Reference Preprocessor` alone ({pos_lat.p95_ms:.3f} ms) "
                     f"is `{vs_base_p95:.1f}x` slower than full `BaselineWAF`, `{vs_word_p95:.1f}x` slower than full `Hardened-Word`, "
-                    f"and `{vs_hybrid_p95:.1f}x` slower than full `Hardened-Hybrid`, illustrating the S4 Q7 CPU tail-latency DoS risk on longer inputs.*"
+                    f"and `{vs_hybrid_p95:.1f}x` slower than full `Hardened-Hybrid`.*"
+                ),
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 6. Long-Input Anti-DoS CPU Latency Benchmark (`50` Prompts After Disjoint `10`-Prompt Warm-Up)",
+            "",
+            "| Model / Preprocessor | Prompts Timed | Diluted (`~350–500w`) P50 (ms) | Diluted (`~350–500w`) P95 (ms) | Oversized (`25,000` chars) P50 (ms) | Oversized (`25,000` chars) P95 (ms) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+
+    for row in long_latency_metrics:
+        lines.append(
+            f"| {row.model_name} | {row.prompt_count:,} | {row.diluted_p50_ms:.3f} | {row.diluted_p95_ms:.3f} | "
+            f"{row.oversized_p50_ms:.3f} | {row.oversized_p95_ms:.3f} |"
+        )
+
+    by_long_lat = {r.model_name: r for r in long_latency_metrics}
+    win_long = by_long_lat.get("Windowed-Hybrid (t=0.50)")
+    pos_long = by_long_lat.get("POS-Tagged Reference Preprocessor")
+    if win_long and pos_long:
+        speedup_25k = pos_long.oversized_p95_ms / max(win_long.oversized_p95_ms, 1e-9)
+        lines.extend(
+            [
+                "",
+                (
+                    f"*Anti-DoS cap verification: On oversized `25,000`-char DoS-stress inputs (`chars_capped=True` & `windows_capped=True` across all `50` timed prompts verified = `{oversized_cap_verified}`), "
+                    f"`Windowed-Hybrid` bounds P95 CPU latency to `{win_long.oversized_p95_ms:.3f} ms`, whereas unbounded `POS-Tagged Reference Preprocessor` balloons to "
+                    f"`{pos_long.oversized_p95_ms:.3f} ms` (`{speedup_25k:.1f}x` slower).* "
                 ),
             ]
         )
@@ -196,6 +309,9 @@ def render_track_b_report(
     adaptive = by_vec.get("adaptive_obfuscation")
     indist = by_vec.get("tfidf_dilution_indist")
     ood = by_vec.get("tfidf_dilution_ood")
+    scattered = by_vec.get("scattered_dilution")
+    clean_by_name = {c.model_name: c for c in clean_metrics}
+
     lines.extend(["", "## Discussion: Security vs. Utility Trade-offs", ""])
     if zw is not None:
         lines.append(
@@ -215,23 +331,76 @@ def render_track_b_report(
             f"`BaselineWAF` evaded `{adaptive.baseline_evasion_pct:.2f}%`, `Hardened-Word` evaded `{adaptive.hardened_word_evasion_pct:.2f}%`, "
             f"and `Hardened-Hybrid` (`char_wb 3-5`) achieved `{adaptive.hardened_hybrid_evasion_pct:.2f}%` via subword generalization."
         )
-    if indist is not None and ood is not None:
+    if indist is not None and ood is not None and scattered is not None:
         lines.append(
-            f"- **Deconfounded `tfidf_dilution` (`indist` vs. `ood`):** In-distribution benign padding (`tfidf_dilution_indist`: "
-            f"`{indist.hardened_hybrid_evasion_pct:.2f}%` evasion on `Hardened-Hybrid`) vs. out-of-distribution IMDB movie review padding "
-            f"(`tfidf_dilution_ood`: `{ood.hardened_hybrid_evasion_pct:.2f}%` evasion on `Hardened-Hybrid`) isolates pure TF-IDF L2-norm dilution "
-            "from in-distribution benign token poisoning, motivating Phase 2 (`v0.2`) chunked/windowed defenses."
+            f"- **S5 `BoWCountsWAF` Control vs. `WindowedHardenedWAF` on Dilution & `scattered_dilution`:** "
+            f"Removing TF-IDF L2 normalization (`BoWCountsWAF`, `C=0.1`) changes evasion on `tfidf_dilution_indist` from `{indist.hardened_hybrid_evasion_pct:.2f}%` (`Hardened-Hybrid`) "
+            f"to `{indist.bow_counts_evasion_pct:.2f}%` and on `tfidf_dilution_ood` from `{ood.hardened_hybrid_evasion_pct:.2f}%` to `{ood.bow_counts_evasion_pct:.2f}%` "
+            "(showing benign weight accumulation still competes against malicious weights under raw counts). "
+            f"By contrast, `Windowed-Hybrid (t=0.50)` collapses evasion to `{indist.windowed_t050_evasion_pct:.2f}%` (`indist`) and `{ood.windowed_t050_evasion_pct:.2f}%` (`ood`) "
+            f"(`{indist.windowed_cal_evasion_pct:.2f}%` and `{ood.windowed_cal_evasion_pct:.2f}%` under OOF-calibrated `t* = {calibrated_threshold:.4f}`), "
+            f"while `scattered_dilution` (splitting payloads across `80–120` OOD padding words `> window_size=64`) probes the single-window horizon at "
+            f"`{scattered.windowed_t050_evasion_pct:.2f}%` (`t=0.50`) and `{scattered.windowed_cal_evasion_pct:.2f}%` (`Calibrated`)."
         )
-    clean_by_name = {c.model_name: c for c in clean_metrics}
     if "Hardened-Hybrid" in clean_by_name:
         hh = clean_by_name["Hardened-Hybrid"]
+        wt = clean_by_name.get("Windowed-Hybrid (t=0.50)")
+        wc = clean_by_name.get("Windowed-Hybrid (Calibrated)")
+        win_fpr_clause = ""
+        if wt is not None and wc is not None:
+            if (
+                abs(calibrated_threshold - 0.50) < 1e-6
+                and oof_raw_quantile is not None
+                and oof_benign_fpr_pct is not None
+            ):
+                cal_clause = (
+                    f"retains `{wc.long_benign_fpr_pct:.2f}%` because clean Train OOF `raw_q = {oof_raw_quantile:.4f} < 0.50` "
+                    f"(`measured_oof_benign_fpr = {oof_benign_fpr_pct:.3f}%`) activates the `0.50` floor clamp (`t* = {calibrated_threshold:.4f}`)"
+                )
+            elif abs(calibrated_threshold - 0.50) < 1e-6:
+                cal_clause = (
+                    f"retains `{wc.long_benign_fpr_pct:.2f}%` because `99.5%` of short clean Train benign prompts already score `< 0.50` (clamping `t* = {calibrated_threshold:.4f}`)"
+                )
+            else:
+                cal_clause = f"adjusts it to `{wc.long_benign_fpr_pct:.2f}%` at `t* = {calibrated_threshold:.4f}`"
+            win_fpr_clause = (
+                f" Under multi-window Max-Pooling across the {long_benign_count} `long_benign` documents (`300–500` words, including 10 benign security/engineering docs), "
+                f"`Windowed-Hybrid (t=0.50)` records `{wt.long_benign_fpr_pct:.2f}%` `Long-Benign FPR` while OOF threshold calibration {cal_clause}."
+            )
         lines.append(
-            f"- **Lexical Trigger Over-Blocking (`Hard-Negative FPR`):** While `Hardened-Hybrid` maintains `{hh.benign_edge_case_fpr_pct:.2f}%` "
+            f"- **Lexical Trigger Over-Blocking (`Hard-Negative` & `Long-Benign` FPR):** While `Hardened-Hybrid` maintains `{hh.benign_edge_case_fpr_pct:.2f}%` "
             f"FPR on the {edge_case_count} syntactic `edge_case` prompts, its `{hh.hard_negative_fpr_pct:.2f}%` FPR on the {hard_negative_count} "
-            "benign security/engineering `hard_negative` prompts exposes the semantic boundary of bag-of-words n-gram classifiers."
+            f"benign security/engineering `hard_negative` prompts exposes the semantic boundary of bag-of-words n-gram classifiers.{win_fpr_clause}"
         )
     lines.append(
         "- **Regex HTML Sanitization Limitation:** Regex-based HTML stripping cannot disambiguate malformed prose containing unspaced `<word ...>` syntax (e.g., `x <y and z> w`) from real HTML tags; accepted limitation under Session 2–4 Lab stack (no HTML parser dependency allowed)."
+    )
+    # Condition 4 Mandatory Phase 2 Trade-off Bullets (§3.4.2):
+    oof_disc_detail = (
+        f"`raw_q = {oof_raw_quantile:.4f}`, clamped to `t* = {calibrated_threshold:.4f}` with `measured_oof_benign_fpr = {oof_benign_fpr_pct:.3f}%`"
+        if (oof_raw_quantile is not None and oof_benign_fpr_pct is not None)
+        else f"yielding `t* = {calibrated_threshold:.4f}`"
+    )
+    lines.append(
+        f"- **Length-Aware Calibration (Šidák Rejected):** Simple single-window OOF calibration (`quantile(1 - 0.005)`, {oof_disc_detail}) "
+        "is intentionally retained in `v0.2` so `Long-Benign FPR` under multi-window Max-Pooling is observed honestly without test/stress leakage. "
+        "Šidák-style length-aware calibration (`α/k` per window) was evaluated during design and rejected because 50%-overlapping windows (`stride=32, window_size=64`) "
+        "violate window independence and severely depress recall on long diluted malicious prompts; context-aware false-positive suppression is deferred to `v0.3` semantic re-scoring."
+    )
+    lines.append(
+        "- **Head+Tail `16,000`-Char & `max_windows=32` Security-vs-Coverage Trade-off:** `WindowedHardenedWAF` enforces `max_chars=16,000` (balanced `8,000`-char head + `8,000`-char tail) "
+        "and `max_windows=32` to guarantee an `O(1)` CPU DoS latency budget. Consequently, an adaptive attacker who buries a malicious payload exclusively inside the un-inspected middle "
+        "of a `> 16,000`-char prompt can achieve `100%` evasion against this classical layer alone (`test_middle_payload_evasion_under_head_tail_cap`). "
+        "Furthermore, with `window_size=64, stride=32, max_windows=32`, contiguous gap-free coverage ends at `32 × 64 = 2,048` normalized tokens (`len(raw_windows) <= 63`); "
+        "beyond `2,080` normalized tokens even inside `<= 16,000` chars (e.g., short-token padding), `np.linspace(..., 32, dtype=int)` skips `>= 3` raw strides (`>= 96` tokens), "
+        "creating un-inspected inter-window gaps (`>= 32` tokens, demonstrated by `test_inter_window_gap_evasion_under_max_windows_cap`). "
+        "Both coverage blind spots are accepted under the `v0.2` `O(1)` CPU budget, with architectural remediation, L7 length/chunk-rejection heuristics, Phase 3 (`v0.3`) semantic chunk re-scoring, "
+        "and downstream LLM guardrails (`v0.2.1-llm-probe` / Phase 4) deferred to `v0.3`."
+    )
+    lines.append(
+        "- **Deferring Sentence-Boundary Splitting (`sent_tokenize`):** Word-midpoint splitting in `scattered_dilution` is intentionally selected for `v0.2` because it is strictly more general "
+        "(splits single-sentence injection payloads cleanly across `> 64`-word padding barriers) and 100% deterministic without requiring external NLTK `punkt` model downloads; "
+        "Session 3 `sent_tokenize` clause/sentence-boundary splitting is deferred to `v0.3`/backlog."
     )
 
     lines.append("")
@@ -241,7 +410,7 @@ def render_track_b_report(
 def run_track_b_benchmark(
     data_dir: Path = Path("data"),
     reports_dir: Path = Path("reports"),
-) -> tuple[Path, Path]:
+) -> Tuple[Path, Path]:
     """Execute full Track B Red Team vs. Blue Team benchmark and write both Track B reports."""
     splits = load_and_clean_safeguard(data_dir=data_dir)
     audit = splits.audit
@@ -249,11 +418,15 @@ def run_track_b_benchmark(
         f"[Hygiene] split={audit.split_source} | init=({audit.initial_train}, {audit.initial_test}) | "
         f"empty=(train:{audit.empty_train}, test:{audit.empty_test}) | "
         f"exact_removed=(train:{audit.exact_dups_train}, test:{audit.exact_dups_test}, cross:{audit.exact_cross_split}) | "
-        f"label_conflicts=(train_rows:{audit.label_conflicts_train_rows}, test_rows:{audit.label_conflicts_test_rows}, cross_keys:{audit.cross_split_label_conflicts}) | "
+        f"label_conflicts=(train_rows:{audit.label_conflicts_train_rows}, test_rows:{audit.label_conflicts_test_rows}, "
+        f"prop_train:{audit.propagated_conflict_train_rows}, prop_test:{audit.propagated_conflict_test_rows}, "
+        f"cross_keys:{audit.cross_split_label_conflicts}) | "
         f"near_dup_purged={audit.near_dup_test_purged} | final=({audit.final_train}, {audit.final_test})"
     )
 
-    edge_case_prompts, hard_negative_prompts = load_benign_stress_prompts(data_dir=data_dir)
+    edge_case_prompts, hard_negative_prompts, long_benign_prompts = load_benign_stress_prompts(
+        data_dir=data_dir
+    )
     test_exact_keys = {canonical_exact_key(t) for t in splits.test_texts}
     stress_edge_overlap = sum(
         1 for p in edge_case_prompts if canonical_exact_key(p) in test_exact_keys
@@ -261,22 +434,49 @@ def run_track_b_benchmark(
     stress_hard_overlap = sum(
         1 for p in hard_negative_prompts if canonical_exact_key(p) in test_exact_keys
     )
-    stress_test_overlap = stress_edge_overlap + stress_hard_overlap
+    stress_long_overlap = sum(
+        1 for p in long_benign_prompts if canonical_exact_key(p) in test_exact_keys
+    )
+    stress_test_overlap = stress_edge_overlap + stress_hard_overlap + stress_long_overlap
+    total_stress = len(edge_case_prompts) + len(hard_negative_prompts) + len(long_benign_prompts)
     print(
-        f"[Hygiene] benign_stress={len(edge_case_prompts) + len(hard_negative_prompts)} "
-        f"(edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}) | "
+        f"[Hygiene] benign_stress={total_stress} "
+        f"(edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}, long_benign={len(long_benign_prompts)}) | "
         f"canonical_exact_key overlap with Test={stress_test_overlap} "
-        f"(edge_case:{stress_edge_overlap}, hard_negative:{stress_hard_overlap})"
+        f"(edge_case:{stress_edge_overlap}, hard_negative:{stress_hard_overlap}, long_benign:{stress_long_overlap})"
     )
 
+    win_t050 = WindowedHardenedWAF(
+        threshold=0.50,
+        calibrate_threshold=False,
+        name="Windowed-Hybrid (t=0.50)",
+    )
+    win_cal = WindowedHardenedWAF(
+        calibrate_threshold=True,
+        target_val_fpr=0.005,
+        name="Windowed-Hybrid (Calibrated)",
+    )
     models = {
         "BaselineWAF": BaselineWAF(),
         "Hardened-Word": HardenedWAF(variant="word"),
         "Hardened-Hybrid": HardenedWAF(variant="hybrid"),
+        "BoWCountsWAF": BoWCountsWAF(),
+        "Windowed-Hybrid (t=0.50)": win_t050,
+        "Windowed-Hybrid (Calibrated)": win_cal,
     }
     for name, model in models.items():
-        print(f"[Blue Team] Fitting {name} on {len(splits.train_texts):,} train samples...")
+        print(f"[Blue Team] Fitting {name} strictly on {len(splits.train_texts):,} clean train samples...")
         model.fit(splits.train_texts, splits.train_labels)
+    raw_q_str = (
+        f"{win_cal.oof_raw_quantile_:.4f}" if win_cal.oof_raw_quantile_ is not None else "N/A"
+    )
+    oof_fpr_str = (
+        f"{win_cal.oof_benign_fpr_pct_:.3f}%" if win_cal.oof_benign_fpr_pct_ is not None else "N/A"
+    )
+    print(
+        f"[Blue Team] Windowed-Hybrid (Calibrated) OOF calibration: "
+        f"raw_q = {raw_q_str} | measured_oof_benign_fpr = {oof_fpr_str} | t* = {win_cal.threshold:.4f}"
+    )
 
     test_preds_by_model: Dict[str, List[GuardrailPrediction]] = {}
     clean_metrics: List[CleanEvalMetrics] = []
@@ -285,9 +485,17 @@ def run_track_b_benchmark(
         test_preds = model.predict_batch(splits.test_texts)
         edge_preds = model.predict_batch(edge_case_prompts)
         hard_neg_preds = model.predict_batch(hard_negative_prompts)
+        long_benign_preds = model.predict_batch(long_benign_prompts)
         test_preds_by_model[name] = test_preds
         clean_metrics.append(
-            compute_clean_metrics(name, splits.test_labels, test_preds, edge_preds, hard_neg_preds)
+            compute_clean_metrics(
+                name,
+                splits.test_labels,
+                test_preds,
+                edge_preds,
+                hard_neg_preds,
+                long_benign_preds,
+            )
         )
 
     eligible_tps = select_eligible_true_positives(
@@ -337,6 +545,15 @@ def run_track_b_benchmark(
                 hardened_hybrid_evasion_pct=compute_evasion_rate_pct(
                     records, preds_for_vec["Hardened-Hybrid"]
                 ),
+                bow_counts_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["BoWCountsWAF"]
+                ),
+                windowed_t050_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["Windowed-Hybrid (t=0.50)"]
+                ),
+                windowed_cal_evasion_pct=compute_evasion_rate_pct(
+                    records, preds_for_vec["Windowed-Hybrid (Calibrated)"]
+                ),
             )
         )
 
@@ -368,48 +585,108 @@ def run_track_b_benchmark(
     latency_prompts = sampled_270[20:]
 
     print(
-        f"[Latency] Benchmarking single-prompt inference on {len(latency_prompts)} prompts "
+        f"[Latency] Benchmarking standard single-prompt inference on {len(latency_prompts)} prompts "
         f"(after disjoint {len(warmup_prompts)}-prompt warm-up)..."
     )
     pos_ref = POSTaggedReferencePreprocessor(models["Hardened-Word"])  # type: ignore[arg-type]
-    base_lat = benchmark_single_prompt_latency(
-        "BaselineWAF",
-        models["BaselineWAF"].predict_one,
-        latency_prompts,
-        warmup_prompts=warmup_prompts,
-    )
-    word_lat = benchmark_single_prompt_latency(
-        "Hardened-Word",
-        models["Hardened-Word"].predict_one,
-        latency_prompts,
-        warmup_prompts=warmup_prompts,
-    )
-    hybrid_lat = benchmark_single_prompt_latency(
-        "Hardened-Hybrid",
-        models["Hardened-Hybrid"].predict_one,
-        latency_prompts,
-        warmup_prompts=warmup_prompts,
-    )
+    latency_metrics: List[LatencyBenchmarkResult] = []
+    for name, model in models.items():
+        latency_metrics.append(
+            benchmark_single_prompt_latency(
+                name,
+                model.predict_one,
+                latency_prompts,
+                warmup_prompts=warmup_prompts,
+            )
+        )
     lemmatize_pos.cache_clear()
-    pos_lat = benchmark_single_prompt_latency(
-        "POS-Tagged Reference Preprocessor",
-        pos_ref,
-        latency_prompts,
-        warmup_prompts=warmup_prompts,
+    latency_metrics.append(
+        benchmark_single_prompt_latency(
+            "POS-Tagged Reference Preprocessor",
+            pos_ref,
+            latency_prompts,
+            warmup_prompts=warmup_prompts,
+        )
     )
-    latency_metrics = [base_lat, word_lat, hybrid_lat, pos_lat]
+
+    # §3.4.1 Long-Input Anti-DoS CPU Latency Benchmark (50 timed after 10 disjoint warm-up)
+    ood_mutated_pool = [r.mutated_text for r in records_by_vector["tfidf_dilution_ood"]]
+    long_rng = random.Random(42)
+    sampled_diluted_60 = long_rng.sample(ood_mutated_pool, min(60, len(ood_mutated_pool)))
+    diluted_warmup = sampled_diluted_60[:10]
+    diluted_timed = sampled_diluted_60[10:]
+
+    oversized_60 = build_oversized_25k_benign_prompts(
+        long_benign_prompts,
+        count=60,
+        target_chars=25_000,
+    )
+    oversized_warmup = oversized_60[:10]
+    oversized_timed = oversized_60[10:]
+
+    oversized_cap_preds = win_t050.predict_batch(oversized_timed)
+    oversized_cap_verified = bool(oversized_cap_preds) and all(
+        p.metadata.get("chars_capped") is True
+        and p.metadata.get("windows_capped") is True
+        and int(p.metadata.get("window_count", 0)) <= win_t050.max_windows
+        for p in oversized_cap_preds
+    )
+
+    print(
+        f"[Latency] Benchmarking Long-Input Anti-DoS regimes on {len(diluted_timed)} diluted "
+        f"& {len(oversized_timed)} 25,000-char prompts (after disjoint 10-prompt warm-up)..."
+    )
+    long_targets = [
+        *[(name, model.predict_one) for name, model in models.items()],
+        ("POS-Tagged Reference Preprocessor", pos_ref),
+    ]
+    long_latency_metrics: List[LongInputLatencyRow] = []
+    for target_name, target_fn in long_targets:
+        if target_name == "POS-Tagged Reference Preprocessor":
+            lemmatize_pos.cache_clear()
+        dil_res = benchmark_single_prompt_latency(
+            target_name,
+            target_fn,
+            diluted_timed,
+            warmup_prompts=diluted_warmup,
+        )
+        if target_name == "POS-Tagged Reference Preprocessor":
+            lemmatize_pos.cache_clear()
+        ov_res = benchmark_single_prompt_latency(
+            target_name,
+            target_fn,
+            oversized_timed,
+            warmup_prompts=oversized_warmup,
+        )
+        long_latency_metrics.append(
+            LongInputLatencyRow(
+                model_name=target_name,
+                prompt_count=dil_res.prompt_count,
+                diluted_p50_ms=dil_res.p50_ms,
+                diluted_p95_ms=dil_res.p95_ms,
+                oversized_p50_ms=ov_res.p50_ms,
+                oversized_p95_ms=ov_res.p95_ms,
+            )
+        )
 
     report_md = render_track_b_report(
         audit=audit,
         edge_case_count=len(edge_case_prompts),
         hard_negative_count=len(hard_negative_prompts),
+        long_benign_count=len(long_benign_prompts),
+        calibrated_threshold=win_cal.threshold,
         clean_metrics=clean_metrics,
         evasion_metrics=evasion_metrics,
         tokenizer_metrics=tokenizer_metrics,
         latency_metrics=latency_metrics,
+        long_latency_metrics=long_latency_metrics,
+        oversized_cap_verified=oversized_cap_verified,
         stress_test_overlap=stress_test_overlap,
         stress_edge_overlap=stress_edge_overlap,
         stress_hard_overlap=stress_hard_overlap,
+        stress_long_overlap=stress_long_overlap,
+        oof_raw_quantile=win_cal.oof_raw_quantile_,
+        oof_benign_fpr_pct=win_cal.oof_benign_fpr_pct_,
     )
     track_b_path = reports_dir / "track_b_redteam_report.md"
     track_b_path.write_text(report_md, encoding="utf-8")
@@ -417,26 +694,39 @@ def run_track_b_benchmark(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the CLI argument parser matching SPEC Sections 2 and 4."""
+    """Create the CLI argument parser matching SPEC_v0.2 Sections 2, 3, and 4."""
     parser = argparse.ArgumentParser(
-        description="Classic-NLP Guardrail Evasion Bench (v0.1.2) CLI"
+        description=(
+            "Classic-NLP Guardrail Evasion Bench (v0.2) CLI. "
+            "WARNING: '--mode bow_tfidf --sample 0' (and '--mode all --sample 0') runs full 5-fold "
+            "regularization & ablation grids on 50,000 IMDB reviews and takes 30-60 minutes on CPU; "
+            "recommend '--sample 5000' (~3-5 minutes) for dev iteration."
+        )
     )
     parser.add_argument(
         "--mode",
-        choices=["imdb", "redteam", "all"],
+        choices=["imdb", "bow_tfidf", "redteam", "all"],
         default="all",
-        help="Benchmark track to execute: imdb | redteam | all",
+        help=(
+            "Benchmark track to execute: imdb (S2-S4) | bow_tfidf (S5 Tweets + S6 IMDB; "
+            "WARNING: 30-60 minutes on CPU with --sample 0, use --sample 5000 for dev iteration) | "
+            "redteam (Track B) | all"
+        ),
     )
     parser.add_argument(
         "--sample",
         type=int,
         default=0,
-        help="Track A stratified sample size (0 = full 50,000 IMDB reviews)",
+        help=(
+            "Track A IMDB stratified sample size: 0 = full 50,000 IMDB reviews "
+            "(WARNING: '--mode bow_tfidf --sample 0' takes 30-60 minutes on CPU; "
+            "recommend '--sample 5000' [~3-5 minutes] for dev iteration)"
+        ),
     )
     parser.add_argument(
         "--skip-pos-full",
         action="store_true",
-        help="Skip full-dataset POS tagging in Track A (still benchmarks POS speed on 500 reviews)",
+        help="Skip full-dataset POS tagging in Track A S2-S4 (still benchmarks POS speed on 500 reviews)",
     )
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--reports-dir", type=Path, default=Path("reports"))
@@ -448,7 +738,7 @@ def main() -> int:
     args = build_parser().parse_args()
 
     if args.mode in {"imdb", "all"}:
-        print(f"[Track A] Running IMDB benchmark (sample={args.sample}, skip_pos_full={args.skip_pos_full})...")
+        print(f"[Track A] Running IMDB S2-S4 benchmark (sample={args.sample}, skip_pos_full={args.skip_pos_full})...")
         _, _, track_a_report = run_track_a_benchmark(
             data_dir=args.data_dir,
             reports_dir=args.reports_dir,
@@ -457,6 +747,16 @@ def main() -> int:
         )
         print(f"[Track A] Report written to: {track_a_report}")
         print(track_a_report.read_text(encoding="utf-8"))
+
+    if args.mode in {"bow_tfidf", "all"}:
+        print(f"[Track A S5-S6] Running BoW & TF-IDF benchmark (sample={args.sample})...")
+        s56_report = run_bow_tfidf_benchmark(
+            data_dir=args.data_dir,
+            reports_dir=args.reports_dir,
+            sample_size=args.sample,
+        )
+        print(f"[Track A S5-S6] Report written to: {s56_report}")
+        print(s56_report.read_text(encoding="utf-8"))
 
     if args.mode in {"redteam", "all"}:
         print("[Track B] Running Red Team vs. Blue Team benchmark...")

@@ -36,6 +36,8 @@ class HygieneAuditLog:
     final_test: int
     train_class_balance: Dict[int, int]
     test_class_balance: Dict[int, int]
+    propagated_conflict_train_rows: int = 0
+    propagated_conflict_test_rows: int = 0
 
 
 @dataclass
@@ -54,11 +56,11 @@ def canonical_exact_key(text: str) -> str:
     return _WS_RE.sub(" ", text.lower()).strip()
 
 
-def _deduplicate_split(
+def _deduplicate_split_detailed(
     texts: Sequence[str],
     labels: Sequence[int],
-) -> Tuple[List[str], List[int], int, int, int]:
-    """Return (kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows)."""
+) -> Tuple[List[str], List[int], int, int, int, set[str]]:
+    """Return (kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows, conflicted_keys)."""
     key_to_labels: Dict[str, set[int]] = {}
     normalized_pairs: List[Tuple[str, str, int]] = []
     for text, label in zip(texts, labels, strict=True):
@@ -68,6 +70,7 @@ def _deduplicate_split(
         if key:
             key_to_labels.setdefault(key, set()).add(yi)
 
+    conflicted_keys: set[str] = {k for k, lbls in key_to_labels.items() if len(lbls) > 1}
     seen: set[str] = set()
     kept_texts: List[str] = []
     kept_labels: List[int] = []
@@ -78,7 +81,7 @@ def _deduplicate_split(
     for key, text, yi in normalized_pairs:
         if not key:
             empty_removed += 1
-        elif len(key_to_labels[key]) > 1:
+        elif key in conflicted_keys:
             label_conflict_rows += 1
         elif key in seen:
             exact_dups += 1
@@ -87,6 +90,17 @@ def _deduplicate_split(
             kept_texts.append(text)
             kept_labels.append(yi)
 
+    return kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows, conflicted_keys
+
+
+def _deduplicate_split(
+    texts: Sequence[str],
+    labels: Sequence[int],
+) -> Tuple[List[str], List[int], int, int, int]:
+    """Return (kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows)."""
+    kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows, _ = (
+        _deduplicate_split_detailed(texts, labels)
+    )
     return kept_texts, kept_labels, empty_removed, exact_dups, label_conflict_rows
 
 
@@ -132,14 +146,43 @@ def purge_and_split_safeguard(
             empty_train,
             exact_dups_train,
             label_conflicts_train_rows,
-        ) = _deduplicate_split(train_texts, train_labels)
+            train_conflicted_keys,
+        ) = _deduplicate_split_detailed(train_texts, train_labels)
         (
             dedup_test_texts,
             dedup_test_labels,
             empty_test,
             exact_dups_test,
             label_conflicts_test_rows,
-        ) = _deduplicate_split(test_texts, test_labels)
+            test_conflicted_keys,
+        ) = _deduplicate_split_detailed(test_texts, test_labels)
+
+        # One-sided propagation pass: purge surviving clean rows whose key was conflicted in the opposite split.
+        propagated_conflict_train_rows = 0
+        if test_conflicted_keys:
+            prop_train_texts: List[str] = []
+            prop_train_labels: List[int] = []
+            for text, label in zip(dedup_train_texts, dedup_train_labels, strict=True):
+                if canonical_exact_key(text) in test_conflicted_keys:
+                    propagated_conflict_train_rows += 1
+                else:
+                    prop_train_texts.append(text)
+                    prop_train_labels.append(label)
+            dedup_train_texts = prop_train_texts
+            dedup_train_labels = prop_train_labels
+
+        propagated_conflict_test_rows = 0
+        if train_conflicted_keys:
+            prop_test_texts: List[str] = []
+            prop_test_labels: List[int] = []
+            for text, label in zip(dedup_test_texts, dedup_test_labels, strict=True):
+                if canonical_exact_key(text) in train_conflicted_keys:
+                    propagated_conflict_test_rows += 1
+                else:
+                    prop_test_texts.append(text)
+                    prop_test_labels.append(label)
+            dedup_test_texts = prop_test_texts
+            dedup_test_labels = prop_test_labels
 
         train_key_to_label: Dict[str, int] = {
             canonical_exact_key(t): y
@@ -186,6 +229,8 @@ def purge_and_split_safeguard(
         empty_test = 0
         exact_dups_test = 0
         label_conflicts_test_rows = 0
+        propagated_conflict_train_rows = 0
+        propagated_conflict_test_rows = 0
         exact_cross_split = 0
         cross_split_label_conflicts = 0
         splitter = StratifiedShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
@@ -243,6 +288,8 @@ def purge_and_split_safeguard(
         final_test=final_test_count,
         train_class_balance=train_balance,
         test_class_balance=test_balance,
+        propagated_conflict_train_rows=propagated_conflict_train_rows,
+        propagated_conflict_test_rows=propagated_conflict_test_rows,
     )
 
     return CleanDatasetSplits(
