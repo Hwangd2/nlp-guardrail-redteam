@@ -20,8 +20,8 @@ These rules are **NON-NEGOTIABLE** across all implementations, patches, tests, b
 - If post-fix Evasion Rate increases, Latency slows, or FPR shifts, report the exact measured figures.
 
 ## 5. Strict Scope & Offline Core
-- Keep `run_bench.py` 100% offline using only the Session 2–6 lab stack (`stdlib`, `pandas`, `numpy`, `nltk`, `scikit-learn`, `transformers` tokenizer only, `pyarrow` for local Parquet reads).
-- No extra libraries, Web UI, or DB.
+- Keep `run_bench.py` and all test suites 100% offline using only the `Session 2–10 + Local CPU Contextual Encoder` stack (`stdlib`, `pandas`, `numpy`, `scipy`, `nltk` with cached `stopwords`, `wordnet`, `omw-1.4`, `averaged_perceptron_tagger_eng`, `movie_reviews`, `brown`, `punkt_tab`, `scikit-learn`, `gensim` with offline-loaded `glove-wiki-gigaword-50.gz` via `KeyedVectors.load_word2vec_format`, `pyarrow` for local Parquet reads, and `torch` CPU-only + `transformers` `AutoTokenizer`/`AutoModel` on `sentence-transformers/all-MiniLM-L6-v2` with mandatory `local_files_only=True` during all tests and benchmarks).
+- Explicit prohibitions: NO `sentence-transformers` library install, NO `gensim.downloader.api.load()` calls in benchmarks or tests (zero remote metadata checks), NO CUDA/GPU allocation inside `src/` or `run_bench.py` (VRAM reserved strictly for local Ollama), NO network downloads during benchmark/test runs, and NO Web UI or DB.
 
 ## 6. Hardware Guardrail (Future `v0.1.3+`)
 - Local workstation GPU is Quadro T2000 (4GB VRAM).

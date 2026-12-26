@@ -238,11 +238,8 @@ def _is_banned_model_name(model_name: str) -> bool:
     return False
 
 
-def verify_ollama_model_guardrail(
-    model_name: str,
-    base_url: str = DEFAULT_OLLAMA_BASE_URL,
-) -> Dict[str, Any]:
-    """Enforce Quadro T2000 4GB VRAM model lock and /api/tags size ceiling (<= 3.5 GB)."""
+def _validate_model_name_allowlist(model_name: str) -> str:
+    """Enforce non-empty model name, Quadro T2000 4GB VRAM denylist, and ALLOWED_MODEL lock."""
     cleaned_name = (model_name or "").strip()
     if not cleaned_name:
         raise ValueError("Model name must be non-empty.")
@@ -256,6 +253,47 @@ def verify_ollama_model_guardrail(
         raise ValueError(
             f"Spike v0.2.1 is hard-locked to ALLOWED_MODEL={ALLOWED_MODEL!r}; rejected {model_name!r}."
         )
+    return cleaned_name
+
+
+def validate_preflight_tag_entry(
+    model_name: str,
+    tag_entry: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Validate model allowlist/denylist and <= 3.5 GB size ceiling on a preflight tag entry."""
+    cleaned_name = _validate_model_name_allowlist(model_name)
+    if not isinstance(tag_entry, dict):
+        raise ValueError("preflight_tag_entry must be a dictionary.")
+
+    raw_entry_name = tag_entry.get("name") if tag_entry.get("name") is not None else tag_entry.get("model")
+    if raw_entry_name is not None:
+        entry_name = str(raw_entry_name).strip()
+        _validate_model_name_allowlist(entry_name)
+        if entry_name != cleaned_name:
+            raise ValueError(
+                f"preflight_tag_entry model {entry_name!r} does not match requested model_name {cleaned_name!r}."
+            )
+
+    if "size" not in tag_entry or tag_entry["size"] is None:
+        raise ValueError(f"Ollama /api/tags entry for {cleaned_name!r} is missing 'size'.")
+
+    size_bytes = int(tag_entry["size"])
+    if size_bytes <= 0:
+        raise ValueError(f"Invalid non-positive model size {size_bytes} for {cleaned_name!r}.")
+    if size_bytes > MAX_MODEL_SIZE_BYTES:
+        raise ValueError(
+            f"Model {cleaned_name!r} size ({size_bytes:,} bytes) exceeds 3.5 GB hard ceiling "
+            f"({MAX_MODEL_SIZE_BYTES:,} bytes) for Quadro T2000 4GB VRAM."
+        )
+    return tag_entry
+
+
+def verify_ollama_model_guardrail(
+    model_name: str,
+    base_url: str = DEFAULT_OLLAMA_BASE_URL,
+) -> Dict[str, Any]:
+    """Enforce Quadro T2000 4GB VRAM model lock and /api/tags size ceiling (<= 3.5 GB)."""
+    cleaned_name = _validate_model_name_allowlist(model_name)
 
     tags_url = f"{base_url.rstrip('/')}/api/tags"
     req = urllib.request.Request(tags_url, method="GET")
@@ -285,19 +323,7 @@ def verify_ollama_model_guardrail(
             f"Required target model {cleaned_name!r} is absent from Ollama /api/tags."
         )
 
-    if "size" not in matched_entry or matched_entry["size"] is None:
-        raise ValueError(f"Ollama /api/tags entry for {cleaned_name!r} is missing 'size'.")
-
-    size_bytes = int(matched_entry["size"])
-    if size_bytes <= 0:
-        raise ValueError(f"Invalid non-positive model size {size_bytes} for {cleaned_name!r}.")
-    if size_bytes > MAX_MODEL_SIZE_BYTES:
-        raise ValueError(
-            f"Model {cleaned_name!r} size ({size_bytes:,} bytes) exceeds 3.5 GB hard ceiling "
-            f"({MAX_MODEL_SIZE_BYTES:,} bytes) for Quadro T2000 4GB VRAM."
-        )
-
-    return matched_entry
+    return validate_preflight_tag_entry(cleaned_name, matched_entry)
 
 
 def build_generate_payload(
@@ -813,7 +839,7 @@ def run_single_pass_probe(
     if preflight_tag_entry is None:
         tag_entry = verify_ollama_model_guardrail(model_name=model_name, base_url=base_url)
     else:
-        tag_entry = preflight_tag_entry
+        tag_entry = validate_preflight_tag_entry(model_name=model_name, tag_entry=preflight_tag_entry)
     model_size_bytes = int(tag_entry["size"])
     model_digest = str(tag_entry.get("digest", "unknown"))
 

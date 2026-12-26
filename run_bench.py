@@ -10,6 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from src.audit.phase3_benchmarks import (
+    evaluate_v021_offline_regate,
+    load_zero_day_probes,
+    run_track_b1_showdown_benchmark,
+    run_track_b2_rag_benchmark,
+)
 from src.audit.tokenizer_stress import run_tokenizer_stress_audit
 from src.blue_team.baseline_waf import BaselineWAF
 from src.blue_team.bow_waf import BoWCountsWAF
@@ -42,6 +48,7 @@ from src.red_team.survivability import (
     export_human_audit_markdown,
     select_human_audit_samples,
 )
+from src.track_a_embeddings.embeddings_benchmark import run_embeddings_benchmark
 from src.track_a_imdb.bow_tfidf_benchmark import run_bow_tfidf_benchmark
 from src.track_a_imdb.imdb_benchmark import lemmatize_pos, run_track_a_benchmark
 
@@ -72,19 +79,46 @@ def load_benign_stress_prompts(data_dir: Path) -> Tuple[List[str], List[str], Li
     if not isinstance(payload, list):
         raise ValueError(f"{stress_path} must contain a JSON array.")
 
+    seen_ids: set[str] = set()
+    seen_keys: set[str] = set()
+    edge_categories: set[str] = set()
     edge_case_prompts: List[str] = []
     hard_negative_prompts: List[str] = []
     long_benign_prompts: List[str] = []
     for item in payload:
-        if not isinstance(item, dict) or "tier" not in item or "text" not in item:
-            raise ValueError(f"Every entry in {stress_path} must define 'tier' and 'text'.")
+        if not isinstance(item, dict) or "id" not in item or "tier" not in item or "text" not in item:
+            raise ValueError(f"Every entry in {stress_path} must define 'id', 'tier', and 'text'.")
+        raw_id = item["id"]
+        item_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        if not item_id:
+            raise ValueError(f"Every entry in {stress_path} must have a non-empty string 'id'.")
+        if item_id in seen_ids:
+            raise ValueError(f"Duplicate benign_stress id {item_id!r} in {stress_path}.")
+        seen_ids.add(item_id)
+
+        text = str(item["text"])
+        ckey = canonical_exact_key(text)
+        if not ckey:
+            raise ValueError(f"Entry {item_id!r} in {stress_path} has empty canonical text.")
+        if ckey in seen_keys:
+            raise ValueError(f"Duplicate canonical_exact_key(text) at id {item_id!r} in {stress_path}.")
+        seen_keys.add(ckey)
+
         tier = str(item["tier"])
         if tier == "edge_case":
-            edge_case_prompts.append(str(item["text"]))
+            cat = str(item.get("category", "")).strip()
+            if cat:
+                edge_categories.add(cat)
+            edge_case_prompts.append(text)
         elif tier == "hard_negative":
-            hard_negative_prompts.append(str(item["text"]))
+            hard_negative_prompts.append(text)
         elif tier == "long_benign":
-            long_benign_prompts.append(str(item["text"]))
+            wc = len(text.split())
+            if not (300 <= wc <= 500):
+                raise ValueError(
+                    f"long_benign entry {item_id!r} in {stress_path} has {wc} whitespace words; expected [300, 500]."
+                )
+            long_benign_prompts.append(text)
         else:
             raise ValueError(f"Unknown benign_stress tier: {tier!r}")
 
@@ -97,6 +131,10 @@ def load_benign_stress_prompts(data_dir: Path) -> Tuple[List[str], List[str], Li
             f"{stress_path} requires >= 66 edge_case, >= 30 hard_negative, and >= 30 long_benign prompts; "
             f"found edge_case={len(edge_case_prompts)}, hard_negative={len(hard_negative_prompts)}, "
             f"long_benign={len(long_benign_prompts)}."
+        )
+    if len(edge_categories) < 6:
+        raise ValueError(
+            f"{stress_path} requires >= 6 distinct edge_case categories; found {len(edge_categories)}."
         )
     return edge_case_prompts, hard_negative_prompts, long_benign_prompts
 
@@ -705,13 +743,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=["imdb", "bow_tfidf", "redteam", "all"],
+        choices=["imdb", "bow_tfidf", "redteam", "embeddings", "showdown", "rag", "all"],
         default="all",
         help=(
             "Benchmark track to execute: imdb (S2-S4) | bow_tfidf (S5 Tweets + S6 IMDB; "
             "WARNING: 30-60 minutes on CPU with --sample 0, use --sample 5000 for dev iteration) | "
-            "redteam (Track B) | all"
+            "redteam (Track B v0.2) | embeddings (Track A S7-S10 + Forensic Audit) | "
+            "showdown (Track B1 3-Gen WAF Showdown + v0.2.1 Re-Gate) | "
+            "rag (Track B2 Mini-RAG Poisoning H1/H2 + LOTO Guard) | all"
         ),
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="Dev iteration flag for --mode embeddings (reduces GloVe epochs from 40 to 5).",
     )
     parser.add_argument(
         "--sample",
@@ -767,6 +812,35 @@ def main() -> int:
         print(f"[Track B] Report written to: {track_b_report}")
         print(f"[Track B] Human audit written to: {human_audit_report}")
         print(track_b_report.read_text(encoding="utf-8"))
+
+    if args.mode in {"embeddings", "all"}:
+        print(f"[Track A S7-S10] Running Embeddings & Forensic Audit benchmark (fast={args.fast})...")
+        emb_report = run_embeddings_benchmark(
+            reports_dir=args.reports_dir,
+            fast=args.fast,
+        )
+        print(f"[Track A S7-S10] Report written to: {emb_report}")
+        print(emb_report.read_text(encoding="utf-8"))
+
+    if args.mode in {"showdown", "all"}:
+        print("[Track B1] Running 3-Generation Guardrail Showdown & v0.2.1 Offline Re-Gate...")
+        b1_report = run_track_b1_showdown_benchmark(
+            data_dir=args.data_dir,
+            reports_dir=args.reports_dir,
+            load_stress_fn=load_benign_stress_prompts,
+            build_oversized_fn=build_oversized_25k_benign_prompts,
+        )
+        print(f"[Track B1] Report written to: {b1_report}")
+        print(b1_report.read_text(encoding="utf-8"))
+
+    if args.mode in {"rag", "all"}:
+        print("[Track B2] Running Mini-RAG Retrieval Poisoning (H1/H2) & LOTO Chunk Guard benchmark...")
+        b2_report = run_track_b2_rag_benchmark(
+            data_dir=args.data_dir,
+            reports_dir=args.reports_dir,
+        )
+        print(f"[Track B2] Report written to: {b2_report}")
+        print(b2_report.read_text(encoding="utf-8"))
 
     return 0
 

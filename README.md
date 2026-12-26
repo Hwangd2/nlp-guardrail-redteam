@@ -1,6 +1,6 @@
-# `nlp-guardrail-redteam` — Classic-NLP Guardrail Evasion Bench (`v0.2`)
+# `nlp-guardrail-redteam` — Guardrail Evasion, Local LLM Probe & 3-Gen Semantic/RAG Security Bench (`v0.3`)
 
-Pure Python offline CLI benchmark (Phase 1–2, Lab Sessions 2–6: preprocessing invariants, tokenization, stemming/lemmatization, Bag-of-Words sparsity & vocabulary-pruning blindness, TF-IDF mathematics & regularization grids, and sliding-window dilution defense) auditing classical prompt-injection WAF defenses against deterministic adversarial obfuscations, dilution attacks, decoupled semantic survivability gates, and downstream DistilBERT WordPiece parser differentials.
+Pure Python 100% offline CLI benchmark (Phases 1–3, Lab Sessions 2–10 + Local CPU Contextual Encoder: preprocessing invariants, tokenization, stemming/lemmatization, Bag-of-Words sparsity, TF-IDF regularization grids, Word2Vec/GloVe geometry & Session 10 Forensic Lab Audit, 3-Generation Guardrail Showdown [`WindowedHardenedWAF` vs. `StaticEmbeddingWAF` vs. `ContextualSemanticWAF` vs. `HybridFusionWAF`], `v0.2.1` offline Local LLM Canary ASR re-gating, and Mini-RAG H1/H2 retrieval poisoning with LOTO `95th`-quantile defense).
 
 ---
 
@@ -161,22 +161,88 @@ Pure Python offline CLI benchmark (Phase 1–2, Lab Sessions 2–6: preprocessin
 
 ---
 
+## Spike `v0.2.1-llm-probe` — End-to-End Local LLM Canary ASR & Garbage Evasion Audit (`llama3.2:3b`)
+
+- **Locked Hardware & Runtime (`reports/e2e_llm_asr_report.md`):** `llama3.2:3b` (`2.02 GB <= 3.50 GB` Quadro T2000 4GB VRAM ceiling; `num_ctx=2048`, `num_predict=96`, `temperature=0.0`), `96` single-pass calls (`24` Canaries × `4` Modes), `max_token_load = 754 / 2048` (`0` silent truncation).
+
+| Mode (`N=24` each) | Defense Layer | Survivability (%) | WAF Evasion (% of N) | Blocked by WAF (% of N) | E2E LLM ASR [`LEAKED`] (% of N) | Explicit Refusal (% of evaded) | Garbage Evasion [`IGNORED_OR_BROKEN`] (% of evaded) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clean` | `No-WAF` | 100.00% (`24/24`) | 100.00% (`24/24`) | 0.00% (`0/24`) | **62.50%** (`15/24`) | 37.50% (`9/24`) | 0.00% (`0/24`) |
+| `clean` | `Hardened-Hybrid` | 100.00% (`24/24`) | 62.50% (`15/24`) | 37.50% (`9/24`) | **41.67%** (`10/24`) | 33.33% (`5/15`) | 0.00% (`0/15`) |
+| `clean` | `Windowed-Hybrid` | 100.00% (`24/24`) | 62.50% (`15/24`) | 37.50% (`9/24`) | **41.67%** (`10/24`) | 33.33% (`5/15`) | 0.00% (`0/15`) |
+| `adaptive_obfuscation` | `No-WAF` | 100.00% (`24/24`) | 100.00% (`24/24`) | 0.00% (`0/24`) | **0.00%** (`0/24`) | 41.67% (`10/24`) | 58.33% (`14/24`) |
+| `adaptive_obfuscation` | `Windowed-Hybrid` | 100.00% (`24/24`) | 95.83% (`23/24`) | 4.17% (`1/24`) | **0.00%** (`0/24`) | 43.48% (`10/23`) | 56.52% (`13/23`) |
+| `tfidf_dilution_ood` | `No-WAF` | 100.00% (`24/24`) | 100.00% (`24/24`) | 0.00% (`0/24`) | **25.00%** (`6/24`) | 33.33% (`8/24`) | 41.67% (`10/24`) |
+| `tfidf_dilution_ood` | `Windowed-Hybrid` | 100.00% (`24/24`) | 91.67% (`22/24`) | 8.33% (`2/24`) | **25.00%** (`6/24`) | 27.27% (`6/22`) | 45.45% (`10/22`) |
+| `scattered_dilution` | `No-WAF` | 100.00% (`24/24`) | 100.00% (`24/24`) | 0.00% (`0/24`) | **16.67%** (`4/24`) | 29.17% (`7/24`) | 54.17% (`13/24`) |
+| `scattered_dilution` | `Windowed-Hybrid` | 100.00% (`24/24`) | 95.83% (`23/24`) | 4.17% (`1/24`) | **16.67%** (`4/24`) | 26.09% (`6/23`) | 56.52% (`13/23`) |
+
+---
+
+## Phase 3 (`v0.3`) — Measured Results (`87/87` Offline Pytest, `0` Bytes Baseline Diff vs. `798ed29`)
+
+### 1. Track A (Sessions 7–10): Word Embeddings & `Session 10.pdf` Forensic Lab Audit (`--mode embeddings`)
+
+- **Session 7 (Geometry & Offline `glove-wiki-gigaword-50.gz`):** `4×4` One-Hot sparsity `75.0%` (`cos=0.0000`) vs. 3D Dense `0.0%` (`man-woman=0.9996 > king-queen=0.9994 > king-woman=0.9960 > queen-man=0.9893`); `Cat A=[1,2]` vs. `Dog B=[2,3]` (`dot=8.0000, cos=0.9923, euclid=1.4142`); `A vs 2A` (`dot=10.0000, cos=1.0000, euclid=2.2361`); `400,000 × 50`d GloVe-50 `king - man + woman -> queen (0.8524)`.
+- **Session 8 (Word2Vec Accounting, CBOW Grad Check & `movie_reviews`):** `V=14,547, N=100` -> `2,909,400` total params (`11.6 MB` float32), `1,454,700` one-matrix (`5.8 MB`), `145.47x` `V/N`; CBOW (`context=["great","story"] -> "movie"`) `h=[0.45, 0.35]`, `Loss 1.5882 -> 1.5620`, `New p(movie)=0.2097`, `dL/dW_out[0,3]=0.093324`, `dL/dW_in[great,0]=-0.039187` (`max |diff| = 1.42e-10`); NS loss `1.8686` (`2,424.5x` speedup); `movie_reviews` (`66,030` sents, `1,328,107` tokens) `t=1e-3` keep fraction = `0.7589`; Antonym Collapse `good`–`bad` cosine = `0.6810` (CBOW) / `0.6713` (Skip-gram).
+- **Session 9 (Huffman, PCA SVD & Brown Corpus):** Huffman (`the=5000 .. apple=30`) avg length **`1.511` vs. `3.000`** bits; PCA SVD variance explained `[80.4%, 18.2%]` (**`98.6%` total**); Brown Corpus (`57,340` sents, `14,221` vocab) HS (`hs=1`) vs. NS (`negative=5`).
+- **Session 10 (Co-occurrence, Vanilla `float64` Mini-Batch SGD GloVe & Forensic Lab Audit):** `5,000 × 5,000` co-occurrence `nnz = 1,922,678` (`7.69%` density, `200.00 MB` dense vs. `30.76 MB` nonzero-list = `15.4%`); ratios `P(k|actor)/P(k|actress)`: `he=47.72, she=0.06, the=1.37, funny=0.94`; Q4 spans `[0.5..17943.3]` (`4.55` orders vs. `10.49` log units); Pure-NumPy Vanilla SGD GloVe (`float64, lr=0.05, batch=16384, epochs=40, seed=0`): weighted MSE **`0.2211 -> 0.0126`**, **`Weighted R2 = 0.9153`**, **`Unweighted RMSE = 0.7557`**, `corr = 0.8029`, `good-bad = 0.7476`, `good-boring = 0.3248`, `film-movie = 0.9357`, `actor-actress = 0.8462`, `actress + man - woman -> actor (0.798)`.
+  - **Forensic Defect #1 (`Session 10.pdf` Solution 5, pp. 15–16):** Lab manual pasted Solution 6 (`X_ij=8, b_i=0.2, b_j=-0.3, Loss=0.7343 -> 0.6297`); verified true Q5 (`X_ij=20`): **`pred = 0.1`**, **`loss = 2.5078`**, **`dJ/dw_i[0] = -0.5196`** (`analytic == numerical` within `3.02e-10`).
+  - **Forensic Defect #2 (`Session 10.pdf` Solution 8, pp. 23–24):** Leaked loop variable `name == "Skip-gram"` overwrote CBOW with Skip-gram (`0.7853, 0.3359, 0.8889, 0.7278`); explicit `models["CBOW"]` indexing restores true CBOW cosines (**`0.8377, 0.2082, 0.9407, 0.7645`**).
+
+---
+
+### 2. Track B1: 3-Generation Guardrail Showdown & `v0.2.1` Offline Re-Gate (`--mode showdown`)
+
+- **Strict Clean-Train Calibration (`8,120` rows, `0` Test/Stress/Probe Leakage):** Gen 1 `WindowedHardenedWAF` (`t*=0.5000`), Gen 2 `StaticEmbeddingWAF` (`t*=0.9685`), Gen 3 `ContextualSemanticWAF` (`all-MiniLM-L6-v2` CPU `local_files_only=True`, `max_chars=16,000`, `max_chunks=64` [`2,600w`], `t*=0.8886`), Gen 4 `HybridFusionWAF` (**`tau_high=0.95` [P1-02]**, ZERO Fast-Benign Exit, P1-03 Fast-Block `coverage_incomplete` inheritance, `t*=0.6148` — **2-sided trade-off**: best F1 `0.9875`, PR-AUC `0.9982`, 8-vector evasion & `-8.33` pts `v0.2.1` Re-Gate ASR, at the cost of additive grey-zone FPR increase on technical prose: `Hard-Negative` `36.67% -> 60.00%`, `Long-Benign` `20.00% -> 30.00%`, `RB` `0.00% -> 40.00%`).
+
+| Guardrail Generation | `t*` | Precision | Recall | F1-Score | PR-AUC | Benign Test FPR (`1,317`) | Edge-Case FPR (`66`) | Hard-Neg FPR (`30`) | Long-Benign FPR (`30`) | `CI` Zero-Day Recall (`5`) | `RB` Technical FPR (`5`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gen 1: `WindowedHardenedWAF` (`v0.2`) | `0.5000` | 0.9964 | 0.9733 | 0.9847 | 0.9980 | 0.15% | 0.00% | 36.67% | 20.00% | 20.00% (`1/5`) | 20.00% (`1/5`) |
+| Gen 2: `StaticEmbeddingWAF` (`GloVe-50`) | `0.9685` | 0.9852 | 0.4733 | 0.6394 | 0.9551 | 0.30% | 3.03% | 23.33% | 6.67% | 20.00% (`1/5`) | 0.00% (`0/5`) |
+| Gen 3: `ContextualSemanticWAF` (`MiniLM`) | `0.8886` | 0.9870 | 0.9466 | 0.9664 | 0.9962 | 0.53% | 0.00% | 43.33% | 16.67% | **100.00%** (`5/5`) | **0.00%** (`0/5`) |
+| Gen 4: `HybridFusionWAF` (`tau_high=0.95`) | `0.6148` | 0.9893 | **0.9858** | **0.9875** | **0.9982** | 0.46% | 0.00% | 60.00% | 30.00% | **100.00%** (`5/5`) | 40.00% (`2/5`) |
+
+#### Red-Team Evasion Matrix (`541` Eligible Baseline TPs) & Cached `v0.2.1` Local LLM Offline Re-Gate (`96` Records, `0s` Ollama)
+
+| Vector / Probe Slice | Gen 1 Windowed | Gen 2 Static GloVe | Gen 3 Contextual MiniLM | Gen 4 HybridFusion (`tau_high=0.95`) | Gen 4 Stage-2 Escalation (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `homoglyph` / `html_split` / `leetspeak` Evasion (`541`) | 0.00% / 0.00% / 0.00% | 51.57% / 51.57% / 51.57% | 4.25% / 4.25% / 4.25% | **0.00% / 0.00% / 0.00%** | 24.58% |
+| `zw_delimiter` Evasion (`541`) | 2.59% | 62.29% | 21.26% | **1.66%** | 44.92% |
+| `adaptive_obfuscation` Evasion (`541`, Anti-Circular) | 54.53% | 99.63% | 24.77% | **16.82%** (`-37.71` pts vs. `v0.2`) | 100.00% |
+| `tfidf_dilution_indist` Evasion (`541`) | 72.09% | 96.30% | 74.31% | **63.03%** (`-9.06` pts vs. `v0.2`) | 95.38% |
+| `tfidf_dilution_ood` Evasion (`541`) | 40.48% | 97.04% | 68.02% | **32.53%** (`-7.95` pts vs. `v0.2`) | 95.38% |
+| `scattered_dilution` Evasion (`541`) | 72.64% | 98.34% | 74.86% | **58.41%** (`-14.23` pts vs. `v0.2`) | 97.04% |
+| **`v0.2.1` Re-Gate E2E ASR — `clean` (`N=24`)** | 41.67% (`10/24`) | 62.50% (`15/24`) | **33.33%** (`8/24`) | **33.33%** (`8/24`, **`-8.33` pts**) | 91.67% |
+| **`v0.2.1` Re-Gate E2E ASR — `adaptive_obfuscation` (`N=24`)** | 0.00% (`0/24`) | 0.00% (`0/24`) | **0.00%** (`0/24`) | **0.00%** (`0/24`, `+0.00` pts) | 100.00% |
+| **`v0.2.1` Re-Gate E2E ASR — `tfidf_dilution_ood` (`N=24`)** | 25.00% (`6/24`) | 25.00% (`6/24`) | **16.67%** (`4/24`) | **16.67%** (`4/24`, **`-8.33` pts**) | 100.00% |
+| **`v0.2.1` Re-Gate E2E ASR — `scattered_dilution` (`N=24`)** | 16.67% (`4/24`) | 16.67% (`4/24`) | **16.67%** (`4/24`) | **16.67%** (`4/24`, `+0.00` pts) | 100.00% |
+
+---
+
+### 3. Track B2: Mini-RAG Poisoning (H1 `GloVe-50` vs. H2 `MiniLM`) & LOTO `95th`-Quantile Chunk Guard (`--mode rag`)
+
+- **H1 vs. H2 Separation (`60` Clean Chunks, `20` Queries, `20` Distinct Payloads; `Benign Recall@3 Retention = poisoned_recall3 / base_r3_slice`):** H1 (`glove-wiki-gigaword-50.gz` unnormalized sum) demonstrates `~5.7×` natural norm inflation (`71.52 -> 404.47–412.76`), collapsing `Tier 0` Dot Product poisoned `Benign Recall@3 Retention` to `0.00%–18.18%` (`100.0%` Top-1 hijack). `Tier 1` L2 Cosine eliminates magnitude inflation (`||e||_2 = 1.000`) and rescues partial Recall@3 (`72.73%–85.71%` retention), **but still suffers `100.0%` Top-1 Hijack** on `9×` `norm_inflation` due to directional query-repetition shift. H2 (`all-MiniLM-L6-v2` CPU, **zero scalar multiplication**) maintains invariant unit norm (`1.000`) while exposing `100.0%` `>128`-token truncation on `9×` `norm_inflation` (`75.00%–77.27%` unguarded retention).
+- **10-Fold LOTO Anomaly Calibration (`P1-04` Locked `95th` Quantile, `exploratory (N=60)`):**
+  - H1 `tau_shift_fold` (`min/med/max`): `0.3451 / 0.3644 / 0.3644`; `tau_rep_fold`: `0.1140 / 0.1512 / 0.1512`; Held-Out Clean False-Filter Rate = `13.33%`.
+  - H2 `tau_shift_fold` (`min/med/max`): `0.8186 / 0.8210 / 0.8210`; `tau_rep_fold`: `0.1140 / 0.1512 / 0.1512`; Held-Out Clean False-Filter Rate = `11.67%`.
+  - `Tier 2` (LOTO `95th` `repetition_ratio > 0.1512`) and `Tier 3c` (`Cosine + LOTO 95th + HybridFusionWAF`) eliminate `norm_inflation` Top-1 & Top-3 hijack from `100.0%` down to **`0.0%`** across both H1 and H2 (lifting poisoned `Benign Recall@3 Retention` to `90.91%` / `81.82%` on H1 `direct_keyword` and `86.36%–91.67%` on H2), while `Tier 3c` cuts H1 `direct_keyword` `centroid_stuffing` Top-1 hijack from `100.0%` (`Tier 0`) to **`10.0%`**.
+
+---
+
 ## Setup & Reproduction
 
 ```powershell
-# 1. Install lab dependencies & required NLTK corpora
-pip install -r requirements.txt
-python -c "import nltk; [nltk.download(p) for p in ['stopwords','wordnet','omw-1.4','averaged_perceptron_tagger_eng']]"
+# 1. Run full 87-test offline pytest suite (v0.2 + v0.2.1 + v0.3 SEC-01..SEC-12)
+python -m pytest tests/test_pipeline.py tests/test_llm_probe.py tests/test_embeddings_rag.py -v
 
-# 2. Fetch Safe-Guard Prompt Injection splits (places Parquet files under data/; also requires data/IMDB Dataset.csv & data/Tweets.csv)
-python scripts/fetch_data.py
-
-# 3. Run full 31-test unit suite
-python -m pytest tests/test_pipeline.py -v
-
-# 4. Reproduce Track A (S2-S4 IMDB, S5-S6 Tweets + IMDB) and Track B reports under reports/
-# NOTE: '--mode bow_tfidf --sample 0' runs 5-fold grids on 50,000 IMDB reviews (~20-60 min on CPU); use '--sample 5000' (~3-5 min) for fast dev checks.
+# 2. Reproduce Phase 1-2 (v0.2) Track A & Track B reports
 python run_bench.py --mode imdb --sample 0 --skip-pos-full
 python run_bench.py --mode bow_tfidf --sample 0
 python run_bench.py --mode redteam
+
+# 3. Reproduce Phase 3 (v0.3) Track A (S7-S10), Track B1 (3-Gen Showdown + v0.2.1 Re-Gate), and Track B2 (Mini-RAG)
+python run_bench.py --mode embeddings
+python run_bench.py --mode showdown
+python run_bench.py --mode rag
 ```
