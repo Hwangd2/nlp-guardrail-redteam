@@ -6,3 +6,4 @@ venv/
 data/*.csv
 data/*.parquet
 .vscode/
+.cache/

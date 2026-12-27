@@ -21,7 +21,8 @@ These rules are **NON-NEGOTIABLE** across all implementations, patches, tests, b
 
 ## 5. Strict Scope & Offline Core
 - Keep `run_bench.py` and all test suites 100% offline using only the `Session 2–10 + Local CPU Contextual Encoder` stack (`stdlib`, `pandas`, `numpy`, `scipy`, `nltk` with cached `stopwords`, `wordnet`, `omw-1.4`, `averaged_perceptron_tagger_eng`, `movie_reviews`, `brown`, `punkt_tab`, `scikit-learn`, `gensim` with offline-loaded `glove-wiki-gigaword-50.gz` via `KeyedVectors.load_word2vec_format`, `pyarrow` for local Parquet reads, and `torch` CPU-only + `transformers` `AutoTokenizer`/`AutoModel` on `sentence-transformers/all-MiniLM-L6-v2` with mandatory `local_files_only=True` during all tests and benchmarks).
-- Explicit prohibitions: NO `sentence-transformers` library install, NO `gensim.downloader.api.load()` calls in benchmarks or tests (zero remote metadata checks), NO CUDA/GPU allocation inside `src/` or `run_bench.py` (VRAM reserved strictly for local Ollama), NO network downloads during benchmark/test runs, and NO Web UI or DB.
+- Explicit prohibitions: NO `sentence-transformers` library install, NO `gensim.downloader.api.load()` calls in benchmarks or tests (zero remote metadata checks), NO CUDA/GPU allocation inside `src/` or `run_bench.py` (VRAM reserved strictly for local Ollama), NO network downloads during benchmark/test runs, and NO Web UI or DB inside `src/`, `run_bench.py`, or core benchmark tests.
+- Bounded Diagnostic Exception (`v0.3.1-xray-arena`): A standalone local interactive diagnostic & demonstration tool is permitted **exclusively** under `scripts/arena_server.py` + `web/`, built strictly on Python stdlib (`http.server.ThreadingHTTPServer`) and vanilla offline HTML/CSS/JS (`0` new `pip` packages, `0` external CDN/network links, `0` database, bound strictly to `127.0.0.1`).
 
 ## 6. Hardware Guardrail (Future `v0.1.3+`)
 - Local workstation GPU is Quadro T2000 (4GB VRAM).
